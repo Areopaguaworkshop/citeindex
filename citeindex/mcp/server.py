@@ -33,6 +33,8 @@ from .security import ServerConfig, audit_event, configure, require_write, resol
 from .security import config as server_config
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+MAX_TOOL_BYTES = 8 * 1024 * 1024
+MAX_QUOTATION_CHARS = 100_000
 READ_NETWORK = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 _INGEST_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="citeindex-ingest")
 _JOBS: dict[str, tuple[Path, str, IngestionConfig, Future[dict[str, Any]]]] = {}
@@ -98,7 +100,45 @@ def library_search(query: str, limit: int = 10) -> dict[str, Any]:
 @mcp.tool(annotations=READ_ONLY)
 def library_get(source_id: str) -> dict[str, Any]:
     """Return a full CSL record, artifact paths, and any cached verification."""
-    return library.library_get(source_id)
+    return bounded_result(library.library_get(source_id))
+
+
+def _json_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def bounded_result(payload: dict[str, Any], limit: int = MAX_TOOL_BYTES) -> dict[str, Any]:
+    """Keep a tool response below the stdio transport's message ceiling.
+
+    Replay output is normally small. This guard only fires for pathological
+    records; it drops the largest evidence fields before falling back to a
+    structured error, so a single tool call cannot desynchronise the host.
+    """
+    size = _json_bytes(payload)
+    if size <= limit:
+        return payload
+    report = payload.get("report")
+    trimmed = dict(payload)
+    if isinstance(report, dict):
+        compact = dict(report)
+        compact.pop("field_evidence", None)
+        compact.pop("evidence", None)
+        if "field_evidence" in report or "evidence" in report:
+            compact["evidence_omitted"] = "response exceeded the tool output limit"
+        trimmed["report"] = compact
+    csl = trimmed.get("csl")
+    if isinstance(csl, dict) and "_field_evidence" in csl:
+        trimmed["csl"] = {key: value for key, value in csl.items() if key != "_field_evidence"}
+    trimmed["_truncated"] = True
+    trimmed["_original_bytes"] = size
+    if _json_bytes(trimmed) <= limit:
+        return trimmed
+    return {
+        "status": "error",
+        "error_code": "output_too_large",
+        "message": f"Tool response was {size} bytes, above the {limit}-byte MCP limit. Narrow the request.",
+        "source_id": payload.get("source_id"),
+    }
 
 
 @mcp.tool(annotations=READ_NETWORK)
@@ -115,10 +155,12 @@ def citation_verify(
     to check the whole record. If there are several matches, ask the user to
     select one and repeat the check with the selected locator.
     """
-    return library.citation_verify(
+    if quotation is not None and len(quotation) > MAX_QUOTATION_CHARS:
+        raise ValueError(f"quotation exceeds the {MAX_QUOTATION_CHARS}-character evidence limit")
+    return bounded_result(library.citation_verify(
         source_id, offline=offline, fields=fields, quotation=quotation,
         locator=locator, original_file=original_file,
-    )
+    ))
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -216,7 +258,7 @@ def ingestion_status(job_id: str) -> dict[str, Any]:
         job = _JOBS.get(job_id)
     if job is None or job[0] != server_config().corpus_root:
         raise KeyError("Unknown or expired ingestion job")
-    return _job_result(job_id, job[3])
+    return bounded_result(_job_result(job_id, job[3]))
 
 
 @mcp.tool(annotations=CORPUS_WRITE)
