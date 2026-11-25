@@ -257,3 +257,22 @@ def test_stdio_round_trip(corpus: Path):
                 assert search.structured_content["total"] == 1
 
     asyncio.run(run())
+
+
+def test_bounded_result_caps_oversized_output():
+    payload = {
+        "source_id": "large",
+        "status": "needs-review",
+        "report": {"field_states": {"title": "source-supported"}, "field_evidence": {"title": "a" * 9_000_000}},
+        "csl": {"id": "large", "_field_evidence": {"title": "b" * 1_000_000}},
+    }
+    result = server.bounded_result(payload)
+    assert len(json.dumps(result, ensure_ascii=False).encode()) <= server.MAX_TOOL_BYTES
+    assert result["_truncated"] is True
+    assert "_field_evidence" not in result["csl"]
+    assert "field_evidence" not in result["report"]
+
+
+def test_citation_verify_rejects_oversized_quotation(corpus: Path):
+    with pytest.raises(ValueError, match="100000-character"):
+        server.citation_verify("src_demo", quotation="x" * (server.MAX_QUOTATION_CHARS + 1))
