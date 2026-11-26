@@ -295,6 +295,21 @@ def _format_author_dict(raw: Any) -> dict[str, str] | None:
     return None
 
 
+def publisher_author_evidence(blocks: list[dict]) -> tuple[list[dict], dict]:
+    """Read ordered Highwire authors and the exact tags that supplied them."""
+    authors: list[dict] = []
+    spans: list[dict] = []
+    for block in blocks:
+        if (str(block.get("metadata_key", "")).casefold() != "citation_author"
+                or block.get("snapshot_artifact") != "source.html"):
+            continue
+        author = _format_author_dict(block["text"])
+        if author and author not in authors:
+            authors.append(author)
+            spans.append({"block_id": block["id"], "quote": block["text"]})
+    return authors, {"spans": spans}
+
+
 def _extract_html_head_metadata(html: str) -> dict[str, Any]:
     """Deterministically extract citation metadata from HTML meta tags and JSON-LD.
 
@@ -1234,6 +1249,15 @@ def run(
     csl_extra.update({key: value for key, value in extracted.items() if key not in {"type", "title", "_field_evidence"}})
     title = extracted.get("title") or title
     field_evidence = dict(extracted.get("_field_evidence", {}))
+    from ..citation_verification import validate_block_evidence
+
+    publisher_authors, publisher_evidence = publisher_author_evidence(source_blocks)
+    if publisher_authors:
+        csl_extra["author"] = publisher_authors
+        field_evidence.pop("author", None)
+        supported = validate_block_evidence("author", publisher_authors, publisher_evidence, source_blocks)
+        if supported:
+            field_evidence["author"] = supported
     source_type = extracted.get("type") or metadata.get("type") or "webpage"
     if not valid_host_value("type", source_type):
         source_type = "webpage"
@@ -1340,6 +1364,8 @@ def run(
             value = guidance_csl.get(field)
             if not value:
                 continue
+            if field == "author" and publisher_authors:
+                continue
             if field == "author" and field_evidence.get("author"):
                 existing: Any = csl_extra.get("author")
                 surname = existing[0].get("family") if isinstance(existing, list) and len(existing) == 1 else None
@@ -1359,11 +1385,14 @@ def run(
             else:
                 csl_extra[field] = value
             if guidance_block:
-                from ..citation_verification import validate_block_evidence
                 supported = validate_block_evidence(field, value, {"block_id": guidance_block["id"], "quote": guidance_block["text"]}, source_blocks)
                 if supported:
                     field_evidence[field] = supported
         csl_extra["_citation_source"] = guidance_csl.get("_citation_source", "in_page_guidance")
+    if "author" in field_evidence:
+        supported = validate_block_evidence("author", csl_extra.get("author"), field_evidence.pop("author"), source_blocks)
+        if supported:
+            field_evidence["author"] = supported
     if field_evidence:
         csl_extra["_field_evidence"] = field_evidence
     if not valid_host_value("type", source_type):

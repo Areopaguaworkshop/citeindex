@@ -103,6 +103,9 @@ def metadata_blocks(metadata: dict, artifact: str = "media_metadata.json") -> li
             for key, value in metadata.items() if value is not None and value != ""]
 
 
+WEB_BYLINE = re.compile(r"^(?:(?:\(ca\.\s+\d+\)\s+)?by\s+|(?:作者|撰文)\s*[:：]\s*)\S", re.I)
+
+
 def web_source_blocks(html: str) -> list[dict]:
     """Retain decoded HTML text and metadata, never model summaries."""
     blocks: list[dict] = []
@@ -123,7 +126,7 @@ def web_source_blocks(html: str) -> list[dict]:
                 block["metadata_key"] = key
             if tag in {"h1", "h2", "title"}:
                 block["role"] = "heading"
-            elif len(block["text"]) < 240 and re.search(r"(?:^|\s)by\s+\S|(?:作者|撰文)\s*[:：]", block["text"], re.I):
+            elif len(block["text"]) < 240 and not key and WEB_BYLINE.match(block["text"]):
                 block["role"] = "byline"
             blocks.append(block)
 

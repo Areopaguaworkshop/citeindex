@@ -203,6 +203,12 @@ def _resolve_span(field: str, span: Any, blocks: list[dict]) -> tuple[dict | Non
     if field == "accessed" and block.get("metadata_key") != "accessed":
         return None, "wrong_role"
     metadata_key = str(block.get("metadata_key", "")).casefold()
+    if (field == "author" and block.get("snapshot_artifact") == "source.html"
+            and block.get("role") == "byline" and not metadata_key):
+        from .pipelines.multimodal_metadata import WEB_BYLINE
+
+        if not WEB_BYLINE.match(block["text"]):
+            return None, "wrong_role"
     if field == "issued" and ("modified" in metadata_key or metadata_key in {"event-date", "event_date"}):
         return None, "wrong_role"
     # start already resolved tolerantly; an exact re-index here raised on
@@ -257,6 +263,32 @@ def evaluate_block_evidence(field: str, value: Any, evidence: Any, blocks: list[
     if not valid_host_value(field, value):
         return None, "empty" if _empty_value(value) else "wrong_role"
     spans = evidence.get("spans") if isinstance(evidence, dict) and "spans" in evidence else evidence
+    if field == "author" and any(
+        str(block.get("metadata_key", "")).casefold() == "citation_author"
+        and block.get("snapshot_artifact") == "source.html"
+        for block in blocks
+    ):
+        from .pipelines.url_article import publisher_author_evidence
+
+        authors, expected = publisher_author_evidence(blocks)
+        if authors:
+            if value != authors:
+                return None, "wrong_role"
+            resolved = []
+            for span in expected["spans"]:
+                item, reason = _resolve_span(field, span, blocks)
+                if item is None:
+                    return None, reason
+                resolved.append(item)
+            locator = resolved[0]["locator"]
+            if any(
+                (item["locator"]["snapshot_artifact"], item["locator"]["source_digest"])
+                != (locator["snapshot_artifact"], locator["source_digest"])
+                for item in resolved
+            ):
+                return None, "quote_mismatch"
+            return {"spans": resolved, "quote": " ".join(item["quote"] for item in resolved),
+                    "locator": locator}, None
     if spans is None:
         return None, "not_found"
     if isinstance(spans, list):
@@ -796,7 +828,15 @@ def replay_citation_evidence(
         value = csl.get(field)
         bound = (csl.get("_field_evidence") or {}).get(field)
         match = validate_block_evidence(field, value, bound, blocks) if bound and value is not None else None
-        if match is None and value is not None:
+        publisher_author = False
+        if resource_type == "url_article" and field == "author":
+            from .pipelines.url_article import publisher_author_evidence
+
+            publisher_authors, _ = publisher_author_evidence(blocks)
+            publisher_author = bool(publisher_authors)
+            if publisher_author and match is None:
+                match = validate_block_evidence(field, value, None, blocks)
+        if match is None and value is not None and not publisher_author:
             match = next((item for item in evidence if _supported_evidence(field, value, [item], blocks)), None)
         field_states[field] = "source-supported" if match else "missing" if value is None else "unverified"
         if match:
