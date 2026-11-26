@@ -460,3 +460,35 @@ def test_wenbi_isolated_environment_adapter(tmp_path, monkeypatch):
     )
     assert segments == [{"start": 1.25, "end": 2.5, "text": "quote"}]
     assert provenance["version"] == "isolated-environment"
+
+
+def test_url_replays_complete_publisher_author_list(monkeypatch):
+    from citeindex.ingestion.citation_verification import replay_citation_evidence
+
+    names = [f"Author, Name {index}" for index in range(9)]
+    meta = "".join(
+        f'<meta name="citation_author" content="{name}">'
+        '<meta name="citation_author_institution" content="University">'
+        for name in names
+    )
+    caption = "Average distance traveled per day by axolotls."
+    html = f"<html><head>{meta}</head><body><p>{caption}</p></body></html>"
+    monkeypatch.setattr(url_article, "_fetch_article", lambda u: (u, html, []))
+    monkeypatch.setattr(url_article, "_extract_metadata_zotero", lambda u: {})
+    bad_author = [{"literal": "axolotls."}]
+    monkeypatch.setattr(url_article, "extract_multimodal_metadata", lambda *args: {"author": bad_author})
+    config = IngestionConfig(use_llm_metadata=True, use_pageindex=False)
+    csl = url_article.run("https://example.org/article", config).csl_json
+    blocks = contracts.web_source_blocks(html)
+    assert csl["author"] == [{"family": "Author", "given": f"Name {index}"} for index in range(9)]
+    assert csl["_field_status"]["author"] == "source-supported"
+    assert len(csl["_field_evidence"]["author"]["spans"]) == 9
+    old_block = next(block for block in blocks if block["text"] == caption)
+    old_block["role"] = "byline"
+    old = {"author": bad_author, "_field_evidence": {
+        "author": {"block_id": old_block["id"], "quote": caption},
+    }}
+
+    for record, expected in [(csl, "source-supported"), (old, "unverified")]:
+        replay = replay_citation_evidence(record, None, "url_article", blocks, ["author"])
+        assert replay["field_states"]["author"] == expected
