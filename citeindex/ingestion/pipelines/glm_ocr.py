@@ -157,10 +157,15 @@ def _call_ollama_generate(image_bytes: bytes, prompt: str, config: IngestionConf
         "images": [base64.b64encode(image_bytes).decode("ascii")],
         "stream": False,
     }
+    headers = {}
+    api_key = os.environ.get("OLLAMA_API_KEY", "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     try:
         response = requests.post(
             f"{config.ollama_host.rstrip('/')}/api/generate",
             json=payload,
+            headers=headers,
             timeout=180,
         )
         response.raise_for_status()

@@ -7,6 +7,8 @@ __all__ = [
     "layout",
     "media",
     "mineru",
+    "ocr_backends",
+    "reading_order",
     "scanned_pdf",
     "url_article",
 ]

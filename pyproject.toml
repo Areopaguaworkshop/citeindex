@@ -29,6 +29,7 @@ citeindex-mcp = "citeindex.mcp.cli:main"
 [project.optional-dependencies]
 ocr-mineru = ["mineru[pipeline]>=3.4.5,<4.0.0"]
 ocr-paddle = ["paddleocr>=3.1.0", "paddlepaddle>=3.1.0"]
+ocr-google = ["google-cloud-documentai>=2.0"]
 ocr-legacy = ["ocrmypdf>=16.10.4", "fasttext>=0.9.2"]
 media = ["pymediainfo>=7.0.1", "yt-dlp>=2025.7.21", "whisperx>=3.1.0", "pyannote-audio>=3.1.0"]
 media-wenbi = ["pymediainfo>=7.0.1", "yt-dlp>=2025.7.21"]

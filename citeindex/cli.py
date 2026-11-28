@@ -11,7 +11,7 @@ import sys
 from email.utils import parseaddr
 
 from citeindex.ingestion import CiteIndexIngestionOrchestrator
-from citeindex.ingestion.models import OUTPUT_MODES, IngestionConfig
+from citeindex.ingestion.models import OCR_ENGINES, OUTPUT_MODES, IngestionConfig
 from citeindex.logging_config import configure_logging
 
 
@@ -80,19 +80,31 @@ def main() -> None:
     )
     parser.add_argument(
         "--ocr-engine",
-        choices=["mineru", "glm-ocr"],
+        choices=list(OCR_ENGINES),
         default="mineru",
         help="Scanned PDF OCR backend (default: mineru)",
     )
     parser.add_argument(
         "--ocr-model",
         default="glm-ocr:latest",
-        help="Model name for model-backed OCR engines such as glm-ocr (default: glm-ocr:latest)",
+        help="Model name for model-backed OCR engines such as glm-ocr or openai (default: glm-ocr:latest)",
     )
     parser.add_argument(
         "--ollama-host",
         default="http://localhost:11434",
-        help="Local Ollama host for glm-ocr requests (default: http://localhost:11434)",
+        help="Ollama base URL for glm-ocr; use https://ollama.com with OLLAMA_API_KEY for cloud (default: http://localhost:11434)",
+    )
+    parser.add_argument(
+        "--ocr-max-cloud-pages",
+        type=int,
+        default=None,
+        help="Refuse cloud OCR when the selected pages exceed this count (default: unlimited)",
+    )
+    parser.add_argument(
+        "--ocr-cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Cache cloud OCR page results by source digest and provider settings (default: enabled)",
     )
     parser.add_argument(
         "--mineru-backend",
@@ -114,9 +126,9 @@ def main() -> None:
     parser.add_argument(
         "--text-direction",
         "-td",
-        choices=["horizontal", "auto", "vertical"],
+        choices=["horizontal", "auto", "vertical", "vertical-rl"],
         default="horizontal",
-        help="Text direction for PDF processing (default: horizontal)",
+        help="Reading order for scanned PDFs: horizontal, auto, vertical (top-to-bottom, right-to-left), or vertical-rl (alias)",
     )
     parser.add_argument(
         "--vertical-lang",
@@ -336,6 +348,8 @@ def main() -> None:
             ocr_engine=args.ocr_engine,
             ocr_model=args.ocr_model,
             ollama_host=args.ollama_host,
+            ocr_max_cloud_pages=args.ocr_max_cloud_pages,
+            ocr_cache=args.ocr_cache,
             mineru_backend=args.mineru_backend,
             mineru_timeout=args.mineru_timeout,
             mineru_chunk_pages=args.mineru_chunk_pages,
