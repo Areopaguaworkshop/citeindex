@@ -100,6 +100,39 @@ def test_repair_rejects_stale_digest_wrong_locator_and_unsupported_value(tmp_pat
             apply(bad)
 
 
+def test_repair_removes_wrong_author_and_preserves_editor(tmp_path):
+    source = tmp_path / "source.html"
+    source.write_bytes(b"Design by We make.")
+    blocks = [{"id": "html:1", "role": "byline", "section_index": 1,
+               "text": "Design by We make."}]
+    wrong_author = [{"literal": "We make."}]
+    editor = [{"given": "Guillaume", "family": "Bady"}]
+    evidence = validate_block_evidence(
+        "author", wrong_author, {"block_id": "html:1", "quote": "We make."}, blocks
+    )
+    csl = {"author": wrong_author, "editor": editor,
+           "_field_status": {"author": "source-supported"},
+           "_field_evidence": {"author": evidence}}
+    result = PipelineResult(status="ok", source_id="s", resource_type="url_article",
+                            csl_json=csl, extra={"source_blocks": blocks})
+    proposal = {"status": "proposed", "field": "author", "old_value": wrong_author,
+                "proposed_value": None, "quote": evidence["quote"],
+                "locator": evidence["locator"], "reason": "Website design credit"}
+    path = tmp_path / "repair.json"
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    path.write_text(json.dumps({"source_sha256": source_hash, "proposals": [proposal]}))
+    orchestrator = CiteIndexIngestionOrchestrator(str(tmp_path / "corpus"))
+
+    corrected = orchestrator._apply_repair_proposal(csl, str(path), str(source), result)
+
+    assert "author" not in corrected
+    assert corrected["editor"] == editor
+    assert "author" not in corrected["_field_status"]
+    assert "author" not in corrected["_field_evidence"]
+    assert csl["author"] == wrong_author
+    assert result.extra["citation_repair"]["applied"] == [proposal]
+
+
 def test_retry_preserves_history_and_records_blocked(tmp_path, monkeypatch):
     ingest = benchmark_module("ingest")
     source = tmp_path / "source.pdf"
