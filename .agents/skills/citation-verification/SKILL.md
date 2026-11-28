@@ -66,6 +66,13 @@ value or the proposal is rejected. This creates a new finalized output; it
 does not delete or rewrite older corpus directories. Report proposals separately
 from applied repairs, and retain unresolved attribution as needs-review.
 
+To remove erroneous metadata, set `proposed_value` to JSON `null`. Quote
+the exact original text that led to the erroneous value and explain why it
+belongs to a different role or work. For example, a footer design credit
+can support removing a mistakenly extracted author. Record the supporting
+location and confirm the field is absent after re-ingestion. A removal
+preserves the original value and locator in the repair audit.
+
 ## Constrained registry enrichment
 
 When registry completion or correction is requested, use CiteIndex's registry

@@ -13,7 +13,9 @@ online enrichment fallback) is optional and provider-configurable.
 2. **Extract per source type** — `citeindex/ingestion/pipelines/`:
    - `digital_pdf.py` — text and layout via PyMuPDF (+ optional
      `pymupdf4llm` layout when the `layout` extra is installed).
-   - `scanned_pdf.py`, `mineru.py`, `glm_ocr.py` — OCR engines for scans.
+   - `scanned_pdf.py`, `mineru.py`, `glm_ocr.py`, `ocr_backends.py` — OCR
+     engines and cloud adapters for scans. `--text-direction vertical` applies
+     top-to-bottom, right-to-left reading order before citation extraction.
    - `url_article.py` — HTML articles; optional crawling via `crawl`.
    - `media.py` — media transcription (WhisperX, or the Wenbi ASR path).
    - `grobid.py` — optional GROBID citation engine (external service).
@@ -52,6 +54,9 @@ one JSON object per line on stderr.
 
 - **New pipelines** — add a module under `ingestion/pipelines/` and route
   to it from `master.py`.
+- **New OCR backends** — add a provider in `pipelines/ocr_backends.py`, then
+  register its name in `models.OCR_ENGINES` and the CLI choices. Providers
+  return `OCRBlock` items; the shared runner builds `content_list`.
 - **New metadata providers** — `metadata_registry.py` (`_PROVIDER_URLS`,
   `lookup`, `search`, and the CSL normalizers) emits candidates with
   provenance (`request_url`, digest, retrieval time).

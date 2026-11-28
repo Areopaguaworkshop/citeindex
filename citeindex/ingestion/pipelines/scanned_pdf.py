@@ -23,8 +23,13 @@ def run(
 ) -> PipelineResult:
     cfg = config or IngestionConfig()
     backend_name = cfg.ocr_engine or "mineru"
-    backend = _resolve_backend(backend_name)
     logger.info("Starting scanned PDF pipeline: backend=%s, file=%s", backend_name, os.path.basename(pdf_path))
-    result = backend(pdf_path, "scanned_pdf", cfg)
+    if backend_name in {"mineru", "glm-ocr"}:
+        backend = _resolve_backend(backend_name)
+        result = backend(pdf_path, "scanned_pdf", cfg)
+    else:
+        from .ocr_backends import run_cloud_backend
+
+        result = run_cloud_backend(pdf_path, cfg)
     logger.info("Scanned PDF pipeline completed: backend=%s", backend_name)
     return result

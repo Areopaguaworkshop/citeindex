@@ -542,7 +542,9 @@ class CiteIndexIngestionOrchestrator:
                 raise ValueError("each repair entry must have status=proposed")
             field: Any = proposal.get("field")
             value: Any = proposal.get("proposed_value")
-            if not valid_host_value(field, value):
+            remove = "proposed_value" in proposal and value is None
+            evidence_value = proposal.get("old_value") if remove else value
+            if not isinstance(field, str) or not valid_host_value(field, evidence_value):
                 raise ValueError("invalid host metadata field or value")
             if "old_value" not in proposal or proposal["old_value"] != csl.get(field):
                 raise ValueError("repair old_value does not match current extraction")
@@ -551,19 +553,26 @@ class CiteIndexIngestionOrchestrator:
                 raise ValueError("repair requires a quote and exact locator")
             if locator.get("block_id"):
                 evidence = validate_block_evidence(
-                    field, value, {"block_id": locator["block_id"], "quote": quote}, blocks
+                    field, evidence_value, {"block_id": locator["block_id"], "quote": quote}, blocks
                 )
                 supported = evidence is not None and evidence["locator"] == locator
             else:
                 # URL/document locators must resolve to actual text, never metadata or summaries.
                 supported = any(
-                    item["quote"] == quote and item["locator"] == locator and _find_evidence(value, [item])
+                    item["quote"] == quote and item["locator"] == locator and _find_evidence(evidence_value, [item])
                     for item in _text_items(sub_result.document_json, sub_result.resource_type)
                 )
             if not supported:
                 raise ValueError("repair quote/value/locator does not match original source evidence")
             if not proposal.get("reason"):
                 raise ValueError("repair requires a reason identifying the host source")
+            if remove:
+                repaired.pop(field)
+                for key in ("_field_status", "_field_evidence"):
+                    if key in repaired:
+                        repaired[key] = {name: detail for name, detail in repaired[key].items() if name != field}
+                applied.append(proposal)
+                continue
             repaired[field] = value
             if "_field_status" in repaired:
                 repaired["_field_status"] = {**repaired["_field_status"], field: "source-supported"}

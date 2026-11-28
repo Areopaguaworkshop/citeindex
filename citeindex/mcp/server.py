@@ -25,7 +25,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from citeindex import __version__, ingest
-from citeindex.ingestion.models import IngestionConfig, OutputMode
+from citeindex.ingestion.models import IngestionConfig, OCREngine, OutputMode
 from citeindex.ingestion.url_security import validate_public_url
 
 from . import library, skills
@@ -222,8 +222,10 @@ def _job_result(job_id: str, future: Future[dict[str, Any]], timeout: float = 0)
 @mcp.tool(annotations=CORPUS_WRITE)
 def ingest_source(
     input_ref: str, verify: bool = False, deep: bool | None = None, llm: bool | None = None,
-    pages: str | None = None, ocr_engine: Literal["mineru", "glm-ocr"] = "mineru",
+    pages: str | None = None, ocr_engine: OCREngine = "mineru",
+    ocr_max_cloud_pages: int | None = None, ocr_cache: bool = True,
     media_asr_backend: Literal["whisperx", "wenbi"] = "whisperx",
+    text_direction: Literal["horizontal", "auto", "vertical", "vertical-rl"] = "horizontal",
     repair_proposal: str | None = None, output_mode: OutputMode = "full",
 ) -> dict[str, Any]:
     """Queue a PDF, Office, DjVu, media file or public URL for ingestion.
@@ -231,7 +233,8 @@ def ingest_source(
     Set output_mode to csl_only for citation-only ingestion or csl_evidence to keep evidence blocks.
     Local sources and repair proposal files require a configured input root.
     Poll ingestion_status with the returned job ID. deep and llm default to
-    the shared pipeline settings. Review citation evidence after completion.
+    the shared pipeline settings. Set text_direction to vertical for
+    top-to-bottom, right-to-left ancient CJK. Review citation evidence after completion.
     """
     require_write("ingest_source")
     if urlsplit(input_ref).scheme in {"http", "https"}:
@@ -240,7 +243,8 @@ def ingest_source(
         input_ref = str(resolve_input_file(input_ref))
     options = IngestionConfig(
         verify_citations=verify, pages=pages, ocr_engine=ocr_engine,
-        media_asr_backend=media_asr_backend, output_mode=output_mode,
+        ocr_max_cloud_pages=ocr_max_cloud_pages, ocr_cache=ocr_cache,
+        media_asr_backend=media_asr_backend, text_direction=text_direction, output_mode=output_mode,
         repair_proposal=str(resolve_input_file(repair_proposal)) if repair_proposal else None,
     )
     if deep is not None:

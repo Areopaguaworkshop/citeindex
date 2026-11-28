@@ -12,6 +12,20 @@ from typing import Any, Literal, get_args
 OutputMode = Literal["full", "csl_evidence", "csl_only"]
 OUTPUT_MODES: tuple[str, ...] = get_args(OutputMode)
 
+# Scanned PDF OCR backends. Local engines run in-process or as subprocesses;
+# cloud engines normalize their output into the same content_list contract.
+OCREngine = Literal[
+    "mineru",
+    "glm-ocr",
+    "kandian",
+    "gujicool",
+    "google-docai",
+    "azure-docint",
+    "openai",
+    "ollama",
+]
+OCR_ENGINES: tuple[str, ...] = get_args(OCREngine)
+
 # One comma-separated part of a page selection: "6", "1-6", or "-3".
 _PAGE_PART_RE = re.compile(r"^(?:\d+\s*-\s*\d+|-\s*\d+|\d+)$")
 
@@ -78,6 +92,8 @@ class IngestionConfig:
     ocr_engine: str = "mineru"
     ocr_model: str = "glm-ocr:latest"
     ollama_host: str = "http://localhost:11434"
+    ocr_max_cloud_pages: int | None = None
+    ocr_cache: bool = True
     mineru_backend: str = "pipeline"
     mineru_timeout: int = 3600
     mineru_chunk_pages: int | str = "auto"
@@ -132,6 +148,22 @@ class IngestionConfig:
             raise ValueError(
                 f"output_mode must be one of {', '.join(OUTPUT_MODES)}; got {self.output_mode!r}"
             )
+        direction = str(self.text_direction or "horizontal").strip().lower()
+        if direction in {"vertical-rl", "vertical_rl", "rtl", "tblr"}:
+            direction = "vertical"
+        if direction not in {"horizontal", "auto", "vertical"}:
+            raise ValueError("text_direction must be horizontal, auto, or vertical")
+        self.text_direction = direction
+        if self.ocr_engine not in OCR_ENGINES:
+            raise ValueError(f"ocr_engine must be one of {', '.join(OCR_ENGINES)}; got {self.ocr_engine!r}")
+        if self.ocr_max_cloud_pages is not None and (
+            isinstance(self.ocr_max_cloud_pages, bool)
+            or not isinstance(self.ocr_max_cloud_pages, int)
+            or self.ocr_max_cloud_pages <= 0
+        ):
+            raise ValueError("ocr_max_cloud_pages must be a positive integer or None")
+        if not isinstance(self.ocr_cache, bool):
+            raise ValueError("ocr_cache must be a boolean")
         if self.pages is not None:
             validate_pages_spec(self.pages)
             self.pages = self.pages.strip()

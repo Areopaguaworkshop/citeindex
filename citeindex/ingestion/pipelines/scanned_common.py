@@ -21,6 +21,7 @@ from .dspy_extract import (
 )
 from .mineru import _infer_heading_level
 from .pageindex_tree import pageindex_to_citeindex_tree, run_pageindex_md_tree
+from .reading_order import order_content_list
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,9 @@ def build_scanned_pipeline_result(
     images_tmpdir: str | None = None,
     images_list: list[dict[str, Any]] | None = None,
 ) -> PipelineResult:
+    # Reading order belongs to the page representation. Apply the CLI/config
+    # direction before markdown, source blocks, or PageIndex consume the list.
+    content_list = order_content_list(content_list, config.text_direction)
     source_id = make_source_id(pdf_path)
     import fitz
     with fitz.open(pdf_path) as pdf:
@@ -283,6 +287,7 @@ def build_scanned_pipeline_result(
             "source_path": os.path.abspath(pdf_path),
             "ocr_engine": backend_name,
             "ocr_backend": backend_name,
+            "reading_order": config.text_direction,
             "document_type": doc_type,
         },
         "structure": document_structure,
