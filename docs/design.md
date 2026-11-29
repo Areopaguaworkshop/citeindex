@@ -46,7 +46,9 @@ The corpus root defaults to `corpus/` and is set with `--corpus-root`.
 ## Configuration
 
 `citeindex/ingestion/models.py` `IngestionConfig` is the single schema; the
-CLI flags in `cli.py` map onto it. Enrichment is opt-in
+CLI flags in `cli.py` map onto it. `ocr_profile="ancient-cjk"` selects the
+vertical CJK defaults: local PaddleOCR, its bundled recognition model, vertical
+reading order. Explicit OCR flags override the profile. Enrichment is opt-in
 (`online_enrich=False` by default). `--log-format json` switches logs to
 one JSON object per line on stderr.
 
@@ -57,6 +59,9 @@ one JSON object per line on stderr.
 - **New OCR backends** — add a provider in `pipelines/ocr_backends.py`, then
   register its name in `models.OCR_ENGINES` and the CLI choices. Providers
   return `OCRBlock` items; the shared runner builds `content_list`.
+- **Vertical CJK layout** — `pipelines/vertical_cjk.py` groups OCR
+  blocks into right-to-left columns, marks header/footer blocks, and marks
+  small/interlinear notes. The `ancient-cjk` profile enables its defaults.
 - **New metadata providers** — `metadata_registry.py` (`_PROVIDER_URLS`,
   `lookup`, `search`, and the CSL normalizers) emits candidates with
   provenance (`request_url`, digest, retrieval time).

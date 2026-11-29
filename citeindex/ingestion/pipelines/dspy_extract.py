@@ -163,6 +163,33 @@ def _is_cjk_dominant(text: str) -> bool:
     return cjk_count / max(len(text), 1) > 0.15
 
 
+_KANA_RANGES = (("\u3040", "\u30ff"),)
+_HANGUL_RANGES = (("\uac00", "\ud7af"), ("\u1100", "\u11ff"), ("\u3130", "\u318f"))
+
+
+def _script_profile(text: str) -> str:
+    """Coarse script of the page text: japanese, korean, chinese, or latin.
+
+    Used only to decide whether an end-of-book colophon pass is warranted:
+    Japanese 奥付, Korean 간기/판권 and Chinese 牌記/版權頁 carry the imprint
+    that front matter often lacks.
+    """
+    if not text:
+        return "latin"
+    sample = text[:20000]
+    letters = sum(1 for ch in sample if ch.isalpha()) or 1
+    kana = sum(1 for ch in sample if any(lo <= ch <= hi for lo, hi in _KANA_RANGES))
+    hangul = sum(1 for ch in sample if any(lo <= ch <= hi for lo, hi in _HANGUL_RANGES))
+    han = sum(1 for ch in sample if "\u4e00" <= ch <= "\u9fff")
+    if kana / letters > 0.02:
+        return "japanese"
+    if hangul / letters > 0.05:
+        return "korean"
+    if han / max(len(sample), 1) > 0.15:
+        return "chinese"
+    return "latin"
+
+
 # ---------------------------------------------------------------------------
 # DSPy Signatures
 # ---------------------------------------------------------------------------
@@ -174,7 +201,8 @@ class LocateBibliographicPages(dspy.Signature):
     or reviewed. A whole edited volume is book; a separately supplied contribution
     is chapter. A journal book review is article-journal, not the reviewed book.
     ISBN alone does not distinguish a chapter from its book. Length is not proof.
-    Select title, copyright/imprint/版权页, colophon/刊记, article header/footer,
+    Select title, copyright/imprint/版权页, colophon (刊记/刊記/奥付/牌記/牌记/판권/간기),
+    contents (目錄/目次), preface/postface signature or date, article header/footer,
     chapter opening and explicit how-to-cite pages. Exclude references and adverts.
     Return type book, chapter, article-journal, entry-encyclopedia, thesis,
     or unknown. Standalone monographs, reports and manuscripts are book.
@@ -246,6 +274,11 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
 
     window = set(parse_page_range(config.page_range, total_pages))
     window = {p for p in window if 1 <= p <= total_pages}
+    # CJK colophons (奥付/刊記/牌記/판권) sit at the end. Let the locator see the
+    # last three pages whenever the window starts at page 1; extraction still
+    # only receives pages it selects, or a focused tail pass when fields remain.
+    if 1 in window and total_pages >= 4:
+        window |= {total_pages - 2, total_pages - 1, total_pages}
     # Phase 1 (plan v2 §3.1): union the window with marker-scan hits so
     # imprints outside the printed-folio window (pages 5-6) are searchable.
     _, scan_ranked = _deterministic_scan(blocks)
@@ -985,6 +1018,51 @@ def _split_person_list(names: str) -> list[dict]:
     return [p for p in (_latin_person_value(part) for part in re.split(r"\s+and\s+", names.strip())) if p]
 
 
+# CJK title-page credit markers. A role verb follows the person's name
+# (郭慶藩撰, 王孝魚點校); 撰/著/纂/述 make the person the author, while
+# 編/輯 and 點校/校注/註 make the person an editor or collator.
+_CJK_AUTHOR_ROLES = ("纂", "述", "撰", "著")
+_CJK_EDITOR_ROLES = ("點校", "点校", "校注", "校點", "校点", "編輯", "编辑",
+                     "編", "编", "輯", "辑", "註", "注", "校")
+_CJK_DYNASTIES = ("民國", "民国", "清", "明", "宋", "元", "唐", "漢", "汉", "魏", "晉", "晋", "隋")
+
+
+def _clean_cjk_credit(text: str) -> str:
+    return re.sub(r"[\s\[\]〔〕（）()]", "", text or "")
+
+
+def _cjk_imprint_credit(text: str) -> tuple[str, str] | None:
+    """(csl_field, literal_name) for a same-line Chinese credit, else None.
+
+    '〔清〕郭慶藩撰' → ('author', '郭慶藩'); '王孝魚點校' → ('editor', '王孝魚').
+    The longest role suffix wins so 點校 is not read as 校.
+    """
+    cleaned = _clean_cjk_credit(text)
+    if not cleaned:
+        return None
+    for role in sorted(_CJK_AUTHOR_ROLES + _CJK_EDITOR_ROLES, key=len, reverse=True):
+        if not cleaned.endswith(role):
+            continue
+        name = cleaned[: -len(role)]
+        for dynasty in _CJK_DYNASTIES:
+            if name.startswith(dynasty) and len(name) - len(dynasty) >= 2:
+                name = name[len(dynasty):]
+                break
+        if 2 <= len(name) <= 4 and all("\u4e00" <= char <= "\u9fff" for char in name):
+            return ("author" if role in _CJK_AUTHOR_ROLES else "editor"), name
+        return None
+    return None
+
+
+def _cjk_role_marker(text: str) -> str | None:
+    """The role when a block is only a credit marker ('點校'), else None."""
+    cleaned = _clean_cjk_credit(text)
+    for role in sorted(_CJK_AUTHOR_ROLES + _CJK_EDITOR_ROLES, key=len, reverse=True):
+        if cleaned == role:
+            return role
+    return None
+
+
 # Role and institution words that can never open a person name on a scanned
 # title page (clemens 'VON' / 'IM AUFTRAGE ...'; fiey 'HERAUSGEGEBEN VOM
 # ORIENT-INSTITUT ...').
@@ -1505,6 +1583,54 @@ def _seed_deterministic_candidates(pre_blocks, scan_annotations, scan_ranked,
                         candidates.append({"field": "editor", "value": people,
                                            "confidence": 0.95, "quote": text})
                 break
+        # CJK title-page credits. 撰/著 name the author; 編/輯 and
+        # 點校/校注/註 name an editor. PaddleOCR often splits the name and the
+        # role into adjacent line blocks, so a bare role marker is paired with
+        # the nearest preceding name-shaped block on the same page. Only
+        # locator-selected bibliographic pages are scanned: a body line that
+        # happens to end in 撰 must not become an author.
+        if scanned and doc_type in {"book", "thesis"}:
+            selected_pages = set()
+            for item in selection.get("selected_pages") or []:
+                page = item.get("page") if isinstance(item, dict) else item
+                if isinstance(page, int):
+                    selected_pages.add(page)
+            selected_pages.update(
+                page for page in (selection.get("fallback_pages") or []) if isinstance(page, int)
+            )
+            present = {cand["field"] for cand in candidates} | set(accepted)
+            for index, block in enumerate(pre_blocks):
+                page = block.get("physical_page_index")
+                if not selected_pages or not isinstance(page, int) or page + 1 not in selected_pages:
+                    continue
+                text = block.get("text", "")
+                credit = _cjk_imprint_credit(text)
+                if credit is None:
+                    role = _cjk_role_marker(text)
+                    if role is None:
+                        continue
+                    field = "author" if role in _CJK_AUTHOR_ROLES else "editor"
+                    for back in range(index - 1, max(-1, index - 5), -1):
+                        previous = pre_blocks[back]
+                        if previous.get("physical_page_index") != page:
+                            break
+                        name = _clean_cjk_credit(previous.get("text", ""))
+                        if 2 <= len(name) <= 4 and all("\u4e00" <= char <= "\u9fff" for char in name):
+                            credit = (field, name)
+                            text = previous.get("text", "")
+                            break
+                if credit is None:
+                    continue
+                field, name = credit
+                if field in present:
+                    continue
+                key = (field, json.dumps([{"literal": name}], sort_keys=True, ensure_ascii=False))
+                if key in seen:
+                    continue
+                seen.add(key)
+                present.add(field)
+                candidates.append({"field": field, "value": [{"literal": name}],
+                                   "confidence": 0.95, "quote": text})
         # A sole-heading title (no printed subtitle partner) must not gain a
         # subtitle from another layer: the composed title would diverge.
         heading_no_subtitle = any(c.get("_no_subtitle") for c in candidates
@@ -1596,9 +1722,13 @@ def _equivalent_candidate_values(csl_field, deterministic, llm):
     from ..citation_verification import _value_strings
     det = {v.casefold().strip() for v in _value_strings(deterministic) if v.strip()}
     llm_s = {v.casefold().strip() for v in _value_strings(llm) if v.strip()}
-    return bool(det and det <= llm_s or llm_s and llm_s <= det) or (
-        isinstance(deterministic, str) and isinstance(llm, str)
-        and deterministic.strip() in llm or llm.strip() in deterministic)
+    if det and (det <= llm_s or llm_s <= det):
+        return True
+    return (
+        isinstance(deterministic, str)
+        and isinstance(llm, str)
+        and (deterministic.strip() in llm or llm.strip() in deterministic)
+    )
 
 
 def _refine_empty_fields(
@@ -1769,8 +1899,16 @@ def _run_dspy_extraction(
     if getattr(cfg, "zone_ranking", True):
         ranked = rank_zones([{**block, "zone": zone_by_id.get(block["id"], "body")}
                              for block in ranked])
+    script = _script_profile("".join(str(block.get("text") or "") for block in pre_blocks))
+    tail_pages = (
+        list(range(max(1, total_pages - 2), total_pages + 1))
+        if total_pages and total_pages >= 4 else []
+    )
+    seed_selection = selection
+    if script in {"japanese", "korean", "chinese"} and tail_pages:
+        seed_selection = {**(selection or {}), "fallback_pages": tail_pages}
     seeded = _seed_deterministic_candidates(
-        pre_blocks, scan_annotations, scan_ranked, selection, accepted, evidence,
+        pre_blocks, scan_annotations, scan_ranked, seed_selection, accepted, evidence,
         content_list=content_list, zones=zone_by_id)
     for csl_field, cand in seeded:
         field_confidences[csl_field] = cand["_confidence"]
@@ -1785,6 +1923,7 @@ def _run_dspy_extraction(
     carry: list[dict] = []
     last_values = None
     model_proposals: dict[str, Any] = {}
+    predictor = None
     try:
         if lm is None:
             lm = get_llm_model(cfg.llm_model, temperature=0.1)
@@ -1870,6 +2009,66 @@ def _run_dspy_extraction(
             last_values = values
     except Exception:
         logger.warning("DSPy host metadata extraction failed", exc_info=True)
+    # CJK colophon fallback: Japanese 奥付, Korean 간기/판권 and Chinese 牌記/
+    # 版權頁 carry the imprint that front matter often lacks. One focused pass
+    # over the last three pages, only when a required field is still missing.
+    if predictor is not None and tail_pages \
+            and script in {"japanese", "korean", "chinese"}:
+        missing_required = (
+            any(field not in accepted for field in ("publisher", "issued"))
+            or not ("author" in accepted or "editor" in accepted)
+        )
+        tail_blocks = [
+            block for block in pre_blocks
+            if isinstance(block.get("physical_page_index"), int)
+            and block["physical_page_index"] + 1 in tail_pages
+            and block.get("id") not in used
+        ]
+        if missing_required and tail_blocks:
+            tail_selected: list[dict] = []
+            remaining_chars = 6000
+            per_page = 6000 // max(len(tail_pages), 1)
+            allowance: dict[int, int] = {}
+            for block in tail_blocks:
+                index = block["physical_page_index"]
+                available = min(remaining_chars, allowance.setdefault(index, per_page))
+                text = str(block.get("text") or "")[:available]
+                if not text:
+                    continue
+                tail_selected.append({**block, "text": text})
+                remaining_chars -= len(text)
+                allowance[index] -= len(text)
+            if tail_selected:
+                try:
+                    with dspy.context(lm=lm):
+                        tail_result = predictor(
+                            source_blocks=tail_selected,
+                            doc_type=doc_type,
+                            bibliographic_pages=[{"page": page, "role": "tail colophon"}
+                                                 for page in tail_pages],
+                            missing_fields=[field for field in sorted(profile) if field not in accepted],
+                        )
+                    values, citations = tail_result.csl, tail_result.field_evidence
+                    if isinstance(values, dict) and isinstance(citations, dict):
+                        for field in HOST_FIELDS:
+                            if field in accepted or field not in values or field == "type":
+                                continue
+                            supported, _reason = evaluate_block_evidence(
+                                field, values[field], citations.get(field), tail_selected)
+                            if not supported:
+                                continue
+                            accepted[field], evidence[field] = values[field], supported
+                            field_drops.pop(field, None)
+                            field_confidences[field], confidence_reasons[field] = (
+                                confidence_for_evidence(field, supported, tail_selected, zone_by_id)
+                            )
+                    audit = dict(selection or {})
+                    audit["fallback_pages"] = tail_pages
+                    audit["fallback_reason"] = "cjk_missing_fields"
+                    selection = audit
+                    logger.info("CJK tail colophon pass added pages %s", tail_pages)
+                except Exception:
+                    logger.warning("CJK tail colophon pass failed", exc_info=True)
     # Phase 2 §3.7 audit: deterministic seeds win over LLM proposals by
     # confidence; disagreements are recorded, never silently dropped.
     # Phase 3 §Explicit arbitration: a deterministic seed wins a disagreement

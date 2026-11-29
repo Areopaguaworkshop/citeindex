@@ -46,6 +46,10 @@ class OCRBlock:
     type: str = "text"
     confidence: float | None = None
     heading_level: int | None = None
+    line_id: int | None = None
+    column_id: int | None = None
+    layer: list[int] | None = None
+    annotation: float | None = None
 
 
 class OCRProvider(Protocol):
@@ -87,6 +91,8 @@ def _cache_path(source_digest: str, page_idx: int, config: IngestionConfig) -> P
             os.environ.get("AZURE_DOCINT_MODEL", ""),
             os.environ.get("GOOGLE_DOCUMENTAI_PROCESSOR_ID", ""),
             os.environ.get("OLLAMA_OCR_MODEL", ""),
+            os.environ.get("PADDLEOCR_DET_MODEL", ""),
+            os.environ.get("PADDLEOCR_DEVICE", ""),
         ]
     )
     return _cache_root() / f"{hashlib.sha256(identity.encode('utf-8')).hexdigest()}.json"
@@ -112,6 +118,10 @@ def _read_cache(path: Path) -> list[OCRBlock] | None:
                 type=str(item.get("type") or "text"),
                 confidence=float(item["confidence"]) if item.get("confidence") is not None else None,
                 heading_level=int(item["heading_level"]) if item.get("heading_level") is not None else None,
+                line_id=int(item["line_id"]) if item.get("line_id") is not None else None,
+                column_id=int(item["column_id"]) if item.get("column_id") is not None else None,
+                layer=[int(value) for value in item["layer"]] if isinstance(item.get("layer"), list) else None,
+                annotation=float(item["annotation"]) if item.get("annotation") is not None else None,
             )
         )
     return blocks
@@ -134,6 +144,10 @@ def _write_cache(path: Path, blocks: list[OCRBlock]) -> None:
                 "type": block.type,
                 "confidence": block.confidence,
                 "heading_level": block.heading_level,
+                "line_id": block.line_id,
+                "column_id": block.column_id,
+                "layer": block.layer,
+                "annotation": block.annotation,
             }
             for block in blocks
         ]
@@ -265,12 +279,55 @@ class GujicoolProvider:
     """古籍酷 ancient OCR. The endpoint is vertical-CJK first."""
 
     name = "gujicool"
-    url = os.environ.get("GUJICOOL_OCR_URL", "https://gj.cool/ocr_pro")
+    url = os.environ.get("GUJICOOL_OCR_URL", "https://ap2.jzd.cool:9043/ocr_pro")
+
+    def __init__(self) -> None:
+        self._token: str | None = None
+
+    def _login(self) -> str:
+        apiid, password = _require_env("GUJICOOL_APIID", "GUJICOOL_PASSWORD")
+        response = requests.post(
+            "https://gj.cool/ocr_login",
+            data={"apiid": apiid, "password": password, "encrypt": "0", "is_long": "1"},
+            timeout=30,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"Gujicool login failed with HTTP {response.status_code}")
+        body = response.json()
+        token = str(body.get("access_token") or "").strip()
+        if not token:
+            raise RuntimeError(f"Gujicool login returned no access_token: {body.get('msg') or 'unknown error'}")
+        return token
+
+    def _refresh(self) -> str:
+        refresh = os.environ.get("GUJICOOL_REFRESH_TOKEN", "").strip()
+        if not refresh:
+            raise RuntimeError("Missing OCR credentials: GUJICOOL_REFRESH_TOKEN")
+        response = requests.post(
+            "https://gj.cool/ocr_refresh",
+            headers={"Authorization": f"gjcool {refresh}"},
+            timeout=30,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"Gujicool refresh failed with HTTP {response.status_code}")
+        token = str(response.json().get("access_token") or "").strip()
+        if not token:
+            raise RuntimeError("Gujicool refresh returned no access_token")
+        return token
+
+    def _access_token(self) -> str:
+        if self._token:
+            return self._token
+        self._token = (
+            os.environ.get("GUJICOOL_OCR_ACCESS_TOKEN", "").strip()
+            or os.environ.get("GUJICOOL_ACCESS_TOKEN", "").strip()
+        )
+        if not self._token:
+            self._token = self._login()
+        return self._token
 
     def recognize_page(self, image: bytes, page_idx: int, width: int, height: int, config: IngestionConfig) -> list[OCRBlock]:
-        token = os.environ.get("GUJICOOL_ACCESS_TOKEN", "").strip()
-        if not token:
-            raise RuntimeError("Missing OCR credentials: GUJICOOL_ACCESS_TOKEN")
+        token = self._access_token()
         response = requests.post(
             self.url,
             headers={"Authorization": f"gjcool {token}"},
@@ -278,6 +335,20 @@ class GujicoolProvider:
             data={"layout_type": "2"},
             timeout=120,
         )
+        if response.status_code in {401, 403, 422}:
+            if os.environ.get("GUJICOOL_REFRESH_TOKEN", "").strip():
+                self._token = self._refresh()
+            elif os.environ.get("GUJICOOL_APIID", "").strip() and os.environ.get("GUJICOOL_PASSWORD", "").strip():
+                self._token = self._login()
+            else:
+                raise RuntimeError(f"Gujicool OCR failed with HTTP {response.status_code}")
+            response = requests.post(
+                self.url,
+                headers={"Authorization": f"gjcool {self._token}"},
+                files={"img": ("page.png", image, "image/png")},
+                data={"layout_type": "2"},
+                timeout=120,
+            )
         if response.status_code >= 400:
             raise RuntimeError(f"Gujicool OCR failed with HTTP {response.status_code}")
         body = response.json()
@@ -287,6 +358,8 @@ class GujicoolProvider:
         coors = body.get("coors") or []
         line_ids = body.get("line_ids") or []
         probs = body.get("char_probs") or []
+        layers = body.get("layer") or []
+        annotations = body.get("anno") or []
         if not chars or not coors:
             return []
         groups: dict[int, list[int]] = {}
@@ -294,13 +367,18 @@ class GujicoolProvider:
             groups.setdefault(int(line_id), []).append(index)
         raw_lines = str(body.get("text") or "").split("\n")
         blocks: list[OCRBlock] = []
-        for position, (_, indices) in enumerate(groups.items()):
+        for position, (line_id, indices) in enumerate(groups.items()):
             text = raw_lines[position].strip() if position < len(raw_lines) else "".join(str(chars[i]) for i in indices)
             if not text:
                 continue
             boxes = [coors[i] for i in indices if isinstance(coors[i], (list, tuple)) and len(coors[i]) >= 4]
             bbox = _boxes_bbox(boxes, width, height) if boxes else _full_bbox(width, height)
             values = [float(probs[i]) for i in indices if i < len(probs) and isinstance(probs[i], (int, float))]
+            layer = next(
+                ([int(value) for value in layers[i]] for i in indices if i < len(layers) and isinstance(layers[i], (list, tuple))),
+                None,
+            )
+            annotation_values = [float(annotations[i]) for i in indices if i < len(annotations) and isinstance(annotations[i], (int, float))]
             blocks.append(
                 OCRBlock(
                     text=text,
@@ -308,9 +386,78 @@ class GujicoolProvider:
                     bbox=bbox,
                     type="text",
                     confidence=sum(values) / len(values) if values else None,
+                    line_id=line_id,
+                    layer=layer,
+                    annotation=sum(annotation_values) / len(annotation_values) if annotation_values else None,
                 )
             )
         return blocks
+
+
+class GujicoolChatProvider:
+    """Gujicool Chat OCR through its OpenAI-compatible endpoint.
+
+    Chat returns page-level text. It does not return character coordinates or
+    line boxes. Use the OCR API or another provider when geometry is required.
+    """
+
+    name = "gujicool-chat"
+    model = "ocr"
+
+    def _chat_url(self) -> tuple[str, str, str]:
+        base, key = _require_env("GUJICOOL_CHAT_BASE_URL", "GUJICOOL_CHAT_API_KEY")
+        base = base.rstrip("/")
+        url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+        return url, key, base
+
+    def _completion(self, payload: dict[str, Any], key: str, url: str, operation: str) -> str:
+        response = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {key}"},
+            json=payload,
+            timeout=180,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"Gujicool Chat {operation} failed with HTTP {response.status_code}")
+        choices = response.json().get("choices") or []
+        return str((choices[0] if choices else {}).get("message", {}).get("content") or "").strip()
+
+    def recognize_page(self, image: bytes, page_idx: int, width: int, height: int, config: IngestionConfig) -> list[OCRBlock]:
+        url, key, _ = self._chat_url()
+        model = os.environ.get("GUJICOOL_CHAT_MODEL", "").strip()
+        if not model:
+            model = config.ocr_model if config.ocr_model not in {"", "glm-ocr:latest"} else self.model
+        payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "OCR"},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+                            },
+                        },
+                    ],
+                }
+            ],
+            "stream": False,
+        }
+        text = self._completion(payload, key, url, "OCR")
+        return [OCRBlock(text=text, page_idx=page_idx, bbox=_full_bbox(width, height))] if text else []
+
+    def punctuate(self, text: str, config: IngestionConfig) -> str:
+        """Add modern punctuation with the Chat punctuate model."""
+        url, key, _ = self._chat_url()
+        model = os.environ.get("GUJICOOL_CHAT_PUNCTUATE_MODEL", "punctuate").strip() or "punctuate"
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": text}],
+            "stream": False,
+        }
+        return self._completion(payload, key, url, "punctuation")
 
 
 class GoogleDocumentAIProvider:
@@ -534,9 +681,122 @@ class OpenAIOCRProvider:
         return [OCRBlock(text=text, page_idx=page_idx, bbox=_full_bbox(width, height))] if text else []
 
 
+def _png_to_bgr(image: bytes) -> Any:
+    """Decode a rendered page into the BGR array PaddleOCR expects."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    return np.array(Image.open(io.BytesIO(image)).convert("RGB"))[:, :, ::-1]
+
+
+class PaddleOCRProvider:
+    """Local PaddleOCR for dense vertical CJK.
+
+    Runs on CPU by default and returns line polygons, so the vertical layout
+    pass can order columns right-to-left. This is the ``ancient-cjk`` default.
+
+    Optional dependency: ``pip install 'citeindex[ocr-paddle]'``. Models are
+    downloaded once to ``~/.paddlex`` and reused offline afterwards.
+
+    ``PADDLEOCR_DEVICE`` selects ``cpu`` or a device such as ``gpu:0``.
+    ``PADDLEOCR_DET_MODEL`` overrides the detection model.
+    ``config.ocr_model`` selects the recognition model; empty uses PaddleOCR's
+    own default.
+    """
+
+    name = "paddleocr"
+
+    # Render at this long-side pixel budget instead of the default 2x zoom.
+    # 2400 px is the resolution the golden pages were tested at: dense vertical
+    # columns stay separable and CPU inference stays near a minute per page.
+    page_max_side = 2400
+
+    def __init__(self) -> None:
+        self._engine: Any = None
+        self._engine_key: tuple[str, str, str] | None = None
+
+    def _build_engine(self, config: IngestionConfig) -> tuple[Any, tuple[str, str, str]]:
+        # paddle 3.3.1 crashes on CPU with oneDNN and PIR enabled:
+        # NotImplementedError in ConvertPirAttribute2RuntimeAttribute. Disabling
+        # oneDNN by default keeps the engine working; set the variable to 1 to
+        # opt back into it on a paddle build that does not crash.
+        os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
+        try:
+            from paddleocr import PaddleOCR
+        except ImportError as exc:  # pragma: no cover - depends on optional package
+            raise RuntimeError(
+                "paddleocr is not installed; install the optional dependency: "
+                "pip install 'citeindex[ocr-paddle]'"
+            ) from exc
+        det_model = os.environ.get("PADDLEOCR_DET_MODEL", "").strip() or "PP-OCRv5_server_det"
+        device = os.environ.get("PADDLEOCR_DEVICE", "").strip() or "cpu"
+        rec_model = (config.ocr_model or "").strip()
+        if rec_model in {"glm-ocr:latest", "ocr"}:
+            rec_model = ""
+        options: dict[str, Any] = {
+            "text_detection_model_name": det_model,
+            "use_doc_orientation_classify": False,
+            "use_doc_unwarping": False,
+            "use_textline_orientation": False,
+            "text_det_limit_side_len": 64,
+            "text_det_limit_type": "min",
+            "text_det_thresh": 0.3,
+            "text_det_box_thresh": 0.45,
+            "text_det_unclip_ratio": 1.3,
+            "device": device,
+        }
+        if rec_model:
+            options["text_recognition_model_name"] = rec_model
+        return PaddleOCR(**options), (det_model, rec_model, device)
+
+    def _engine_for(self, config: IngestionConfig) -> Any:
+        key = (
+            os.environ.get("PADDLEOCR_DET_MODEL", "").strip() or "PP-OCRv5_server_det",
+            (config.ocr_model or "").strip(),
+            os.environ.get("PADDLEOCR_DEVICE", "").strip() or "cpu",
+        )
+        if self._engine is None or self._engine_key != key:
+            self._engine, self._engine_key = self._build_engine(config)
+        return self._engine
+
+    def recognize_page(self, image: bytes, page_idx: int, width: int, height: int, config: IngestionConfig) -> list[OCRBlock]:
+        engine = self._engine_for(config)
+        array = _png_to_bgr(image)
+        blocks: list[OCRBlock] = []
+        for result in engine.predict(array):
+            data = result.json.get("res", result.json)
+            polygons = data.get("rec_polys") or data.get("dt_polys") or []
+            texts = data.get("rec_texts") or []
+            scores = data.get("rec_scores") or []
+            for position, (polygon, raw_text) in enumerate(zip(polygons, texts, strict=False)):
+                text = str(raw_text).strip()
+                if not text:
+                    continue
+                if hasattr(polygon, "tolist"):
+                    polygon = polygon.tolist()
+                score = scores[position] if position < len(scores) else None
+                try:
+                    confidence = float(score) if score is not None else None
+                except (TypeError, ValueError):
+                    confidence = None
+                blocks.append(
+                    OCRBlock(
+                        text=text,
+                        page_idx=page_idx,
+                        bbox=_polygon_bbox(polygon, width, height) or _full_bbox(width, height),
+                        confidence=confidence,
+                    )
+                )
+        return blocks
+
+
 _PROVIDERS: dict[str, type[OCRProvider]] = {
+    "paddleocr": PaddleOCRProvider,
     "kandian": KandianProvider,
     "gujicool": GujicoolProvider,
+    "gujicool-chat": GujicoolChatProvider,
     "google-docai": GoogleDocumentAIProvider,
     "azure-docint": AzureDocumentIntelligenceProvider,
     "openai": OpenAIOCRProvider,
@@ -564,8 +824,25 @@ def _blocks_to_content_list(blocks: list[OCRBlock], page_sizes: dict[int, tuple[
             item["heading_level"] = heading_level
         if block.confidence is not None:
             item["confidence"] = block.confidence
+        if block.line_id is not None:
+            item["line_id"] = block.line_id
+        if block.column_id is not None:
+            item["column_id"] = block.column_id
+        if block.layer:
+            item["layer"] = block.layer
+        if block.annotation is not None:
+            item["annotation"] = block.annotation
         content.append(item)
     return content
+
+
+def _page_zoom(provider: OCRProvider, page: Any) -> float:
+    """Page render zoom: 2x by default, or a long-side pixel budget per provider."""
+    page_max_side = getattr(provider, "page_max_side", None)
+    if not page_max_side:
+        return 2.0
+    longest = max(page.rect.width, page.rect.height) or 1.0
+    return min(max(float(page_max_side) / longest, 1.0), 4.0)
 
 
 def run_cloud_backend(pdf_path: str, config: IngestionConfig) -> PipelineResult:
@@ -587,7 +864,8 @@ def run_cloud_backend(pdf_path: str, config: IngestionConfig) -> PipelineResult:
             )
         for page_number in page_numbers:
             page = doc[page_number - 1]
-            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+            zoom = _page_zoom(provider, page)
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
             page_sizes[page_number - 1] = (pix.width, pix.height)
             cache_path = _cache_path(source_digest, page_number - 1, config) if source_digest else None
             if cache_path is not None:
@@ -609,12 +887,17 @@ def run_cloud_backend(pdf_path: str, config: IngestionConfig) -> PipelineResult:
     if not blocks:
         raise RuntimeError(f"{config.ocr_engine} returned no text for {pdf_path}")
 
+    if config.text_direction == "vertical":
+        from .vertical_cjk import apply_vertical_cjk_layout
+
+        blocks = apply_vertical_cjk_layout(blocks, page_sizes)
+
     content_list = _blocks_to_content_list(blocks, page_sizes)
     content_list = order_content_list(content_list, config.text_direction)
     page_number_map = {item["page_idx"]: item["page_idx"] + 1 for item in content_list}
     document_structure = content_list_to_document_structure(content_list, page_number_map, images=[])
     page_paragraphs = content_list_to_paragraphs(content_list, page_number_map)
-    return build_scanned_pipeline_result(
+    result = build_scanned_pipeline_result(
         pdf_path=pdf_path,
         backend_name=config.ocr_engine,
         source_type="scanned_pdf",
@@ -626,3 +909,33 @@ def run_cloud_backend(pdf_path: str, config: IngestionConfig) -> PipelineResult:
         images_tmpdir=None,
         images_list=[],
     )
+    if config.ocr_punctuate:
+        _add_punctuation(result, document_structure, config)
+    return result
+
+
+def _add_punctuation(result: PipelineResult, document_structure: dict[str, Any], config: IngestionConfig) -> None:
+    """Attach readable punctuation without changing the raw OCR evidence."""
+    if result.document_json is None:
+        return
+    provider = GujicoolChatProvider()
+    punctuated: list[dict[str, Any]] = []
+    try:
+        for page in document_structure.get("pages", []):
+            text = "\n".join(
+                str(paragraph.get("text") or "").strip()
+                for paragraph in page.get("paragraphs", [])
+                if isinstance(paragraph, dict) and str(paragraph.get("text") or "").strip()
+            )
+            if not text:
+                continue
+            punctuated.append(
+                {
+                    "page_idx": page.get("physical_page_index", page.get("page_idx", 0)),
+                    "text": provider.punctuate(text, config),
+                }
+            )
+        result.document_json.setdefault("metadata", {})["punctuated_text"] = punctuated
+        result.extra["punctuated_text"] = punctuated
+    except Exception as exc:
+        result.document_json.setdefault("metadata", {})["punctuation_error"] = str(exc)

@@ -13,7 +13,29 @@ def test_format_author_dict():
     assert url_article._format_author_dict("王小明") == {"literal": "王小明"}
     assert url_article._format_author_dict({"family": "Smith", "given": "John"}) == {"family": "Smith", "given": "John"}
     assert url_article._format_author_dict({"name": "Matteo Mariantoni"}) == {"family": "Mariantoni", "given": "Matteo"}
+    assert url_article._format_author_dict("Mathias Van der Biest") == {"family": "Van der Biest", "given": "Mathias"}
+    assert url_article._format_author_dict("Barbara Le Roy") == {"family": "Le Roy", "given": "Barbara"}
+    assert url_article._format_author_dict("Amy De Roubaix") == {"family": "De Roubaix", "given": "Amy"}
     assert url_article._format_author_dict("") is None
+
+
+def test_publisher_author_evidence_uses_the_citation_line():
+    blocks = [
+        {
+            "id": "html:4",
+            "metadata_key": "citation_author",
+            "snapshot_artifact": "source.html",
+            "text": "Mojdeh Akbarzadeh Lelekami",
+        },
+        {
+            "id": "html:215",
+            "snapshot_artifact": "source.html",
+            "text": "Citation: Akbarzadeh Lelekami M, Pahlevani MH, Zaynali Nezhad K (2025) A title. PLoS ONE 20(4).",
+        },
+    ]
+    authors, evidence = url_article.publisher_author_evidence(blocks)
+    assert authors[0] == {"family": "Akbarzadeh Lelekami", "given": "Mojdeh"}
+    assert evidence["spans"][0]["quote"] == "Mojdeh Akbarzadeh Lelekami"
 
 
 def test_extract_highwire_press_metadata():

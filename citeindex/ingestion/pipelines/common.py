@@ -454,13 +454,6 @@ def parse_author_from_filename(filename: str) -> dict[str, Any] | None:
         author_name = m.group(1)
         return {"family": author_name, "literal": author_name}
 
-    # Pattern: Author_Year_Title or Author-Year-Title without 4-digit year
-    m = _re.match(r"^(?:\d+-)?([A-Z][a-zA-Z]{1,30})[_-]", stem)
-    if m:
-        # Only accept if the first segment looks like a proper name (capitalized)
-        author_name = m.group(1)
-        return {"family": author_name, "literal": author_name}
-
     return None
 
 

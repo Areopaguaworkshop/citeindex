@@ -11,7 +11,7 @@ import sys
 from email.utils import parseaddr
 
 from citeindex.ingestion import CiteIndexIngestionOrchestrator
-from citeindex.ingestion.models import OCR_ENGINES, OUTPUT_MODES, IngestionConfig
+from citeindex.ingestion.models import OCR_ENGINES, OCR_PROFILES, OUTPUT_MODES, IngestionConfig
 from citeindex.logging_config import configure_logging
 
 
@@ -79,15 +79,21 @@ def main() -> None:
         help="LLM model for DSPy extraction (default: ollama/deepseek-v4.1-flash:cloud)",
     )
     parser.add_argument(
+        "--ocr-profile",
+        choices=list(OCR_PROFILES),
+        default="standard",
+        help="Scanned OCR profile: standard, or ancient-cjk for vertical ancient Chinese (default: standard)",
+    )
+    parser.add_argument(
         "--ocr-engine",
         choices=list(OCR_ENGINES),
-        default="mineru",
-        help="Scanned PDF OCR backend (default: mineru)",
+        default=None,
+        help="Scanned PDF OCR backend; defaults to the selected profile",
     )
     parser.add_argument(
         "--ocr-model",
-        default="glm-ocr:latest",
-        help="Model name for model-backed OCR engines such as glm-ocr or openai (default: glm-ocr:latest)",
+        default=None,
+        help="Model name for model-backed OCR engines; defaults to the selected profile",
     )
     parser.add_argument(
         "--ollama-host",
@@ -105,6 +111,11 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Cache cloud OCR page results by source digest and provider settings (default: enabled)",
+    )
+    parser.add_argument(
+        "--ocr-punctuate",
+        action="store_true",
+        help="Add punctuation to cloud OCR page text with the Gujicool Chat punctuate model",
     )
     parser.add_argument(
         "--mineru-backend",
@@ -127,8 +138,8 @@ def main() -> None:
         "--text-direction",
         "-td",
         choices=["horizontal", "auto", "vertical", "vertical-rl"],
-        default="horizontal",
-        help="Reading order for scanned PDFs: horizontal, auto, vertical (top-to-bottom, right-to-left), or vertical-rl (alias)",
+        default=None,
+        help="Reading order for scanned PDFs; defaults to the selected profile (vertical for ancient-cjk)",
     )
     parser.add_argument(
         "--vertical-lang",
@@ -146,8 +157,8 @@ def main() -> None:
         "--page-range",
         "--citation-pages",
         "-p",
-        default="1-10, -3",
-        help='Citation search pages, 1-based physical PDF positions; -3 means last 3 (default: "1-10, -3")',
+        default="1-7",
+        help='Citation search pages, 1-based physical PDF positions; -3 means last 3 (default: "1-7")',
     )
     parser.add_argument(
         "--type",
@@ -256,6 +267,12 @@ def main() -> None:
     parser.add_argument("--no-openlibrary", dest="openlibrary_enabled", action="store_false", default=True)
     parser.add_argument("--citation-style", default="chicago-author-date", help="Bundled CSL rendering style")
     parser.add_argument(
+        "--media",
+        dest="media_enabled",
+        action="store_true",
+        help="Enable local audio/video ingestion; off by default",
+    )
+    parser.add_argument(
         "--media-asr-backend",
         choices=["whisperx", "wenbi"],
         default="whisperx",
@@ -345,11 +362,13 @@ def main() -> None:
     try:
         config = IngestionConfig(
             llm_model=args.llm,
+            ocr_profile=args.ocr_profile,
             ocr_engine=args.ocr_engine,
             ocr_model=args.ocr_model,
             ollama_host=args.ollama_host,
             ocr_max_cloud_pages=args.ocr_max_cloud_pages,
             ocr_cache=args.ocr_cache,
+            ocr_punctuate=args.ocr_punctuate,
             mineru_backend=args.mineru_backend,
             mineru_timeout=args.mineru_timeout,
             mineru_chunk_pages=args.mineru_chunk_pages,
@@ -387,6 +406,7 @@ def main() -> None:
             online_enrich_ai_domains=tuple(d.strip() for d in args.online_enrich_ai_domains.split(",")),
             enrich_proposal=args.enrich_proposal,
             citation_style=args.citation_style,
+            media_enabled=args.media_enabled,
             media_asr_backend=args.media_asr_backend,
             wenbi_asr_provider=args.wenbi_asr_provider,
             wenbi_whisper_model=args.wenbi_whisper_model,

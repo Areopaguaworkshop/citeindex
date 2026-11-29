@@ -22,6 +22,17 @@ manifest, ingestion log), `library/<doc-id>.md`, and `logs/`. See
 [Install](#install) for OCR/media/browser extras and [CLI](#cli) for every
 flag.
 
+## What's new in 0.17.0
+
+- Local **PaddleOCR** backend and the `ancient-cjk` default: vertical columns,
+  line geometry, no API key.
+- End-of-book colophon fallback for Chinese, Japanese, and Korean books
+  (`牌記` / `奥付` / `간기`).
+- Missing-field recovery in the bundled `citation-verification` skill.
+- Local media ingestion is opt-in (`--media`); the `media` extra no longer
+  pulls WhisperX.
+- URL author names keep surname particles and use the publisher citation line.
+
 ## How it works
 
 ```mermaid
@@ -54,6 +65,13 @@ python benchmarks/citations/run.py manifest.jsonl predictions.jsonl
 
 See [benchmarks/citations/README.md](benchmarks/citations/README.md).
 
+Run the ancient-Chinese OCR golden page (fixture and provider setup in
+[benchmarks/ocr/golden/README.md](benchmarks/ocr/golden/README.md)):
+
+```bash
+python benchmarks/ocr/golden/run.py --provider kandian
+```
+
 ## Install
 
 ```bash
@@ -69,8 +87,12 @@ service. Scanned PDFs
 need `ocr-mineru` (MinerU's pipeline backend) or `ocr-paddle` with
 `--ocr-engine glm-ocr`. Cloud OCR backends (Kandian, Gujicool, Google,
 Azure, OpenAI, Ollama) are optional and selected with `--ocr-engine`; Google needs
-`ocr-google`. Media transcription with WhisperX needs `media`; the
-separate Wenbi environment needs only `media-wenbi` here. JavaScript-rendered
+`ocr-google`. Copy `.env.example` to `.env` for provider credentials; `.env` is
+gitignored and loaded at import time. Local audio/video is opt-in: pass
+`--media`. The `media` extra installs only the probe and download tools
+(`pymediainfo`, `yt-dlp`); transcription with WhisperX needs the heavier
+`media-asr`, and the separate Wenbi environment needs only `media-wenbi` here.
+JavaScript-rendered
 pages need `web-browser` plus `playwright install chromium`, while
 `--all-url-article` needs `crawl`. The legacy OCR helpers need `ocr-legacy`.
 Enhanced PDF layout extraction uses `layout`; otherwise it falls back to the
@@ -100,11 +122,11 @@ citeindex paper.pdf --log-format json
 # Ingest a scanned PDF with the default MinerU backend
 citeindex scanned.pdf --ocr-engine mineru
 
-# Opt in to Wenbi raw ASR with an explicit local provider
-citeindex lecture.mp4 --media-asr-backend wenbi --wenbi-asr-provider funasr
+# Opt in to local media, then choose Wenbi raw ASR with an explicit provider
+citeindex lecture.mp4 --media --media-asr-backend wenbi --wenbi-asr-provider funasr
 
 # Or keep Wenbi dependencies isolated in Wenbi's own environment
-citeindex lecture.mp4 --media-asr-backend wenbi --wenbi-asr-provider funasr \
+citeindex lecture.mp4 --media --media-asr-backend wenbi --wenbi-asr-provider funasr \
   --wenbi-python ../wenbi/.venv/bin/python
 
 # Use the optional GLM-OCR backend via local Ollama
@@ -420,7 +442,8 @@ PDF → PyMuPDF4LLM layout/text (PyMuPDF fallback) + image extraction
 
 ```
 PDF → scanned backend selector
-    → MinerU (default), GLM-OCR + PaddleOCR, or a cloud OCR adapter
+    → MinerU (default), local PaddleOCR for ancient CJK, GLM-OCR + PaddleOCR,
+      or a cloud OCR adapter
     → normalized content_list / markdown / extracted figures
     → reading order (horizontal, auto, or vertical right-to-left)
     → pattern extraction with DSPy-priority metadata
@@ -428,9 +451,10 @@ PDF → scanned backend selector
     → store only CiteIndex-native artifacts to corpus/
 ```
 
-- **MinerU** is the default scanned backend
+- **MinerU** is the default scanned backend for modern printed pages
+- **PaddleOCR** is the local default for the `ancient-cjk` profile: vertical columns, line polygons, no API key
 - **GLM-OCR** is an optional backend that runs through local or cloud **Ollama** using the native `/api/generate` endpoint
-- **PaddleOCR LayoutDetection** (`PP-DocLayout_plus-L`) supplies external region proposals for GLM-OCR from the start
+- **PP-DocLayout_plus-L** (a PaddleOCR layout model) supplies external region proposals for GLM-OCR from the start
 - **Kandian**, **Gujicool**, **Google Document AI**, **Azure Document Intelligence**, and **OpenAI** are opt-in cloud adapters
 - Scanned PDFs do **not** use GROBID; metadata is extracted from structured backend output via DSPy-backed extraction
 - DSPy is allowed to overwrite pattern-extracted metadata fields for scanned documents
@@ -440,7 +464,62 @@ PDF → scanned backend selector
 
 ### Scanned PDF Backend Selection
 
+Scanned PDFs support a profile for the common path:
+
+```bash
+# Standard profile: MinerU, horizontal reading order
+citeindex scanned.pdf --ocr-profile standard
+
+# Ancient Chinese profile: local PaddleOCR, vertical reading order
+citeindex ancient.pdf --ocr-profile ancient-cjk
+```
+
+`ancient-cjk` defaults to:
+
+- `ocr_engine=paddleocr`
+- `ocr_model=` (PaddleOCR's bundled recognition model)
+- `text_direction=vertical`
+
+It runs locally on CPU, needs no API key, and returns line polygons, so the
+vertical layout pass can group columns right-to-left, mark short top/bottom
+blocks as header/footer, and mark small or interlinear blocks as notes.
+Install the optional dependency:
+
+```bash
+pip install 'citeindex[ocr-paddle]'
+```
+
+Models download once to `~/.paddlex` (about 220 MB) and are reused offline. Each
+page is rendered to a 2400 px long side before recognition, which is the
+resolution the dense-column benchmark used. Expect roughly a minute per dense
+page on a 16-thread CPU.
+
+For a text-only cloud path without local models, `--ocr-engine gujicool-chat`
+remains available.
+
+Explicit flags override the profile. For example:
+
+```bash
+citeindex ancient.pdf --ocr-profile ancient-cjk \
+  --ocr-engine gujicool-chat --ocr-model extract_text --ocr-punctuate
+```
+
 All scanned backends feed the same `content_list`, DSPy citation extraction, PageIndex, Merkle, and corpus pipeline. Cloud backends upload page images; they are opt-in and never the default.
+
+#### PaddleOCR (local, default for ancient CJK)
+
+```bash
+pip install 'citeindex[ocr-paddle]'
+citeindex ancient.pdf --ocr-profile ancient-cjk
+# equivalent explicit form
+citeindex ancient.pdf --ocr-engine paddleocr --text-direction vertical
+```
+
+- Runs PaddleOCR in-process on CPU. `PADDLEOCR_DEVICE=gpu:0` uses a GPU.
+- `PADDLEOCR_DET_MODEL` overrides the detection model (default `PP-OCRv5_server_det`). `--ocr-model` selects the recognition model.
+- Returns line polygons, so `--text-direction vertical` can order columns right-to-left and feed header/footer/note classification.
+- OneDNN is disabled by default because paddle 3.3.1 crashes with PIR plus oneDNN on CPU. Set `PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=1` only on a paddle build that is known to work.
+- The first run downloads the detection and recognition models; later runs are offline.
 
 #### MinerU (default, local)
 
@@ -494,8 +573,29 @@ citeindex ancient.pdf --ocr-engine gujicool --text-direction vertical
 ```
 
 - Specialized vertical ancient-Chinese endpoint with per-character coordinates and confidence.
-- `GUJICOOL_OCR_URL` overrides the endpoint if your account uses a different host.
+- The default endpoint is `https://ap2.jzd.cool:9043/ocr_pro`. `GUJICOOL_OCR_URL` overrides it if your account uses a different host.
 - Use `--text-direction vertical` for right-to-left columns.
+- This OCR API needs an `access_token` from `/ocr_login`. A Chat API key will return HTTP 422 `Signature verification failed`.
+- Set `GUJICOOL_APIID` and `GUJICOOL_PASSWORD` to let CiteIndex log in automatically, or set `GUJICOOL_OCR_ACCESS_TOKEN` / `GUJICOOL_ACCESS_TOKEN` directly. `GUJICOOL_REFRESH_TOKEN` is used for retry after expiry.
+
+#### Gujicool Chat (OpenAI-compatible)
+
+```bash
+export GUJICOOL_CHAT_BASE_URL=https://api.jzd.cool:9011
+export GUJICOOL_CHAT_API_KEY=your-chat-key
+citeindex ancient.pdf --ocr-engine gujicool-chat --text-direction vertical
+
+# Readable output with punctuation
+citeindex ancient.pdf --ocr-engine gujicool-chat --ocr-model extract_text --text-direction vertical
+citeindex ancient.pdf --ocr-engine gujicool-chat --ocr-punctuate --text-direction vertical
+```
+
+- Uses the Chat Base URL and API key from the Gujicool account page.
+- Model defaults to `ocr`; override with `GUJICOOL_CHAT_MODEL` or `--ocr-model`.
+- `--ocr-model extract_text` uses PaddleOCR-VL 1.6 and returns punctuation and line breaks.
+- `--ocr-punctuate` adds a separate Gujicool Chat `punctuate` pass. The raw OCR text and locators stay unchanged; readable text is stored in `document.json` metadata as `punctuated_text`.
+- Returns page-level text, not character coordinates. Use the OCR API when block geometry is required.
+- Do not send a Chat API key to `/ocr_pro`.
 
 #### Google Document AI
 
@@ -543,6 +643,10 @@ export OLLAMA_API_KEY=your-key
 citeindex scanned.pdf --ocr-engine ollama \
   --ocr-model deepseek-v4.1-flash:1017 \
   --ollama-host https://ollama.com
+
+# Local Ollama vision model; OLLAMA_OCR_MODEL overrides --ocr-model
+OLLAMA_OCR_MODEL=inkling-2-small:cloud \
+  citeindex ancient.pdf --ocr-engine ollama --text-direction vertical
 ```
 
 - Sends the whole page to one vision model and returns page-level text.
@@ -593,8 +697,10 @@ Recognized media URL/local file → yt-dlp or local copy → ffmpeg (audio) → 
 ```
 
 - **yt-dlp** downloads from YouTube, Vimeo, podcasts, etc.
+- **Local files are opt-in**: pass `--media` (or `media_enabled=True`). Remote media URLs still route automatically.
 - **WhisperX** transcribes with word-level timestamps
 - **pyannote** speaker diarization (optional)
+- **Local-file citations are often incomplete.** A container tag can supply a title, and `performer` can supply a contributor; without tags the title falls back to the filename and is marked `provisional-filename`, while author stays missing, so `_citation_status` remains `incomplete`. A recording carries no title page or publisher metadata; prefer a catalogue page or PDF record when one exists.
 - Preserves speaker/interviewee, interviewer, host, director and producer roles; uploader is not automatically author, nor platform publisher.
 - Recording duration (`dimensions`) is separate from quotation timestamps. Failed transcription leaves an empty transcript, not invented quotation text.
 - Each web/media extraction uses one bounded DSPy call (12,000 source-text characters); unsupported metadata stays missing or unverified. No live accuracy claim follows from this contract.
@@ -638,18 +744,20 @@ the original source evidence; otherwise CiteIndex records `needs_review`.
 | Option | CLI Flag | Default | Description |
 |--------|----------|---------|-------------|
 | `llm_model` | `--llm` | `ollama/deepseek-v4.1-flash:cloud` | LLM model (`ollama/name` or `gemini/name`) |
-| `ocr_engine` | `--ocr-engine` | `mineru` | Scanned PDF OCR backend: `mineru`, `glm-ocr`, `kandian`, `gujicool`, `google-docai`, `azure-docint`, `openai`, or `ollama` |
+| `ocr_engine` | `--ocr-engine` | `mineru` | Scanned PDF OCR backend: `mineru`, `glm-ocr`, `kandian`, `gujicool`, `gujicool-chat`, `google-docai`, `azure-docint`, `openai`, or `ollama` |
+| `ocr_profile` | `--ocr-profile` | `standard` | `standard` or `ancient-cjk`. The ancient profile defaults to local PaddleOCR and vertical reading order |
 | `ocr_model` | `--ocr-model` | `glm-ocr:latest` | Model name for model-backed OCR engines such as GLM-OCR or OpenAI |
 | `ollama_host` | `--ollama-host` | `http://localhost:11434` | Ollama base URL for GLM-OCR; `https://ollama.com` with `OLLAMA_API_KEY` selects Ollama Cloud |
 | `ocr_max_cloud_pages` | `--ocr-max-cloud-pages` | unlimited | Refuse cloud OCR when the selected page count exceeds this value |
 | `ocr_cache` | `--ocr-cache` / `--no-ocr-cache` | enabled | Cache cloud page results; set `CITEINDEX_OCR_CACHE_DIR` to move the cache |
+| `ocr_punctuate` | `--ocr-punctuate` | disabled | Add a Gujicool Chat punctuation pass; raw OCR evidence stays unchanged |
 | `mineru_backend` | `--mineru-backend` | `pipeline` | Backend value forwarded to the MinerU CLI |
 | `mineru_timeout` | `--mineru-timeout` | `3600` | MinerU subprocess timeout in seconds, up to `3600` |
 | `mineru_chunk_pages` | `--mineru-chunk-pages` | `auto` | Split large PDFs into adaptive MinerU chunks; use a page count to override or `0` to disable |
 | `text_direction` | `--text-direction`, `-td` | `horizontal` | Reading order for scanned PDFs: `horizontal`, `auto`, `vertical`, or `vertical-rl` (top-to-bottom, right-to-left) |
 | `vertical_lang` | `--vertical-lang` | `ch` | CJK language: `ch` (Chinese) or `japan` |
 | `lang` | `--lang`, `-l` | `auto` | OCR language (auto-detect or Tesseract code) |
-| `page_range` | `--page-range`, `--citation-pages`, `-p` | `1-10, -3` | DSPy citation search window: 1-based physical PDF pages; `-3` means the last three pages. Does not limit full-document ingestion or the separately selected GROBID engine. |
+| `page_range` | `--page-range`, `--citation-pages`, `-p` | `1-7` | DSPy citation search window: 1-based physical PDF pages; `-3` means the last three pages. When the window starts at page 1, the locator also reads the last three pages for end-of-book CJK colophons (奥付/牌記/판권). Marker-scan hits outside the window are still considered. Does not limit full-document ingestion or the separately selected GROBID engine. |
 | `doc_type_override` | `--type`, `-t` | auto | `book`, `thesis`, `journal`, or `bookchapter` |
 | `use_layout_analysis` | `--no-layout` | `True` | Disable column/footnote detection |
 | `is_primary` | `--is-primary` | `False` | Line-level granularity (vs paragraph-level) |
@@ -817,7 +925,7 @@ If you use CiteIndex in your work, please cite it:
 
 **APA:**
 
-> ajia. (2026). *CiteIndex: Ingest sources with proper citation* (Version 0.16.0). MIT. https://github.com/Areopaguaworkshop/citeindex
+> ajia. (2026). *CiteIndex: Ingest sources with proper citation* (Version 0.17.0). MIT. https://github.com/Areopaguaworkshop/citeindex
 
 **BibTeX:**
 
@@ -825,20 +933,20 @@ If you use CiteIndex in your work, please cite it:
 @software{citeindex2025,
   author  = {Yongjia, Yuan},
   title   = {CiteIndex: Ingest sources with proper citation},
-  version = {0.16.0},
+  version = {0.17.0},
   year    = {2026},
   license = {MIT},
   url     = {https://github.com/Areopaguaworkshop/citeindex},
 }
 ```
 
-## Status (2026-11-18)
+## Status (2026-11-29)
 
-- Tests: 662 passing, 6 skipped in the full local suite; CI (ruff + mypy +
+- Tests: 733 passing, 6 skipped in the full local suite; CI (ruff + mypy +
   pytest) on Python 3.12/3.13 (`.github/workflows/tests.yml`). MCP tests are
   skipped when the optional `mcp` extra is absent. Branch-coverage gate at
   ~40%, ratcheting toward 85% as legacy modules gain tests.
-- PyPI: `citeindex` **0.16.0** published 2026-11-18; the optional `[mcp]` extra
+- PyPI: `citeindex` **0.17.0** published 2026-11-29; the optional `[mcp]` extra
   and bundled `citation-verification` skill are included in the release.
 - MCP server: optional `citeindex[mcp]` extra and `citeindex-mcp` entry point
   expose library search/read, `citation_verify`, `citation_format`, and

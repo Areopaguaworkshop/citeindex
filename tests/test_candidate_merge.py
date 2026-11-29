@@ -207,7 +207,7 @@ def test_no_markers_behavior_unchanged(monkeypatch):
     result = dspy_extract._run_dspy_extraction(
         "", "book", source_blocks=blocks, total_pages=20)
     assert "_metadata_conflicts" not in result
-    assert {b["page"] for b in locate_seen} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 20}
+    assert {b["page"] for b in locate_seen} == {1, 2, 3, 4, 5, 6, 7, 18, 19, 20}
 
 
 def test_seed_conflict_recorded(monkeypatch):
@@ -361,3 +361,153 @@ def test_online_first_published_seeds_year(monkeypatch):
         "", "entry-encyclopedia", source_blocks=blocks, total_pages=14)
     assert result.get("issued") == {"date-parts": [[2018]]}
     assert result.get("title") == "Cyprian of Carthage"
+
+def test_equivalent_candidate_values_handles_dict_values():
+    """A dict-shaped LLM value (issued) must not crash the conflict audit."""
+    assert dspy_extract._equivalent_candidate_values("issued", "1909", {"date-parts": [[1909]]})
+    assert not dspy_extract._equivalent_candidate_values("issued", "1909", {"date-parts": [[1911]]})
+
+
+def test_cjk_title_page_credits_parse_roles():
+    assert dspy_extract._cjk_imprint_credit("〔清〕郭慶藩撰") == ("author", "郭慶藩")
+    assert dspy_extract._cjk_imprint_credit("王孝魚點校") == ("editor", "王孝魚")
+    assert dspy_extract._cjk_imprint_credit("新編諸子集成（第一輯") is None
+    assert dspy_extract._cjk_role_marker("點校") == "點校"
+
+
+def test_cjk_split_credit_seeds_author_and_editor():
+    blocks = [
+        {"id": "b0", "text": "莊子集釋", "physical_page_index": 4},
+        {"id": "b1", "text": "王孝魚", "physical_page_index": 4},
+        {"id": "b2", "text": "清郭慶藩撰", "physical_page_index": 4},
+        {"id": "b3", "text": "點校", "physical_page_index": 4},
+    ]
+    selection = {"document_type": "book", "selected_pages": [{"page": 5, "block_id": "b0", "quote": "莊子集釋"}]}
+    accepted: dict = {}
+    evidence: dict = {}
+
+    dspy_extract._seed_deterministic_candidates(
+        blocks, [], [], selection, accepted, evidence, content_list=[], zones={}
+    )
+
+    assert accepted["author"] == [{"literal": "郭慶藩"}]
+    assert accepted["editor"] == [{"literal": "王孝魚"}]
+    assert evidence["author"] and evidence["editor"]
+
+
+def test_locator_window_adds_tail_for_front_window_only(monkeypatch):
+    blocks = [{"id": f"p{i}", "text": f"Original page {i}", "physical_page_index": i - 1}
+              for i in range(1, 31)]
+    seen = []
+
+    def predict(**kwargs):
+        seen.extend(kwargs["page_blocks"])
+        return SimpleNamespace(document_type="book", type_evidence=[], selected_pages=[])
+
+    monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: predict)
+
+    dspy_extract.locate_bibliographic_pages(blocks, 30, IngestionConfig(), None, "book")
+    assert {b["page"] for b in seen} == {1, 2, 3, 4, 5, 6, 7, 28, 29, 30}
+
+    seen.clear()
+    dspy_extract.locate_bibliographic_pages(
+        blocks, 30, IngestionConfig(page_range="10-12"), None, "book")
+    assert {b["page"] for b in seen} == {10, 11, 12}
+
+
+def test_cjk_tail_pass_recovers_colophon_fields(monkeypatch):
+    blocks = [
+        {"id": f"p{i}_b1", "text": ("第一頁 書名" if i == 1 else f"正文第{i}頁"),
+         "physical_page_index": i - 1}
+        for i in range(1, 21)
+    ]
+    blocks[-1]["text"] = "版權頁 中華書局 1961"
+    calls = []
+
+    def locate_predict(**kwargs):
+        return SimpleNamespace(
+            document_type="book",
+            type_evidence=[{"block_id": "p1_b1", "quote": "第一頁 書名"}],
+            selected_pages=[{"page": 1, "role": "title",
+                             "block_id": "p1_b1", "quote": "第一頁 書名"}])
+
+    def extract_predict(**kwargs):
+        ids = [block["id"] for block in kwargs["source_blocks"]]
+        if "p20_b1" in ids:
+            calls.append("tail")
+            quote = "版權頁 中華書局 1961"
+            return SimpleNamespace(
+                csl={"publisher": "中華書局", "issued": {"date-parts": [[1961]]}},
+                field_evidence={"publisher": {"block_id": "p20_b1", "quote": quote},
+                                "issued": {"block_id": "p20_b1", "quote": quote}})
+        calls.append("front")
+        return SimpleNamespace(csl={}, field_evidence={})
+
+    sequence = [locate_predict, extract_predict]
+    monkeypatch.setattr(dspy_extract, "get_llm_model", lambda *a, **k: None)
+    monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: sequence.pop(0))
+
+    result = dspy_extract._run_dspy_extraction(
+        "", "book", source_blocks=blocks, total_pages=20)
+
+    assert calls == ["front", "front", "tail"]
+    assert result["publisher"] == "中華書局"
+    assert result["issued"] == {"date-parts": [[1961]]}
+    assert result["_bibliographic_selection"]["fallback_pages"] == [18, 19, 20]
+    assert result["_bibliographic_selection"]["fallback_reason"] == "cjk_missing_fields"
+
+
+def test_latin_book_skips_tail_pass(monkeypatch):
+    blocks = _pages(20)
+    calls = []
+
+    def locate_predict(**kwargs):
+        return SimpleNamespace(
+            document_type="book",
+            type_evidence=[{"block_id": "p1_b1", "quote": "Body text page 1 filler."}],
+            selected_pages=[{"page": 1, "role": "title",
+                             "block_id": "p1_b1", "quote": "Body text page 1 filler."}])
+
+    def extract_predict(**kwargs):
+        if any(str(item.get("role")) == "tail colophon"
+               for item in kwargs.get("bibliographic_pages") or []):
+            calls.append("tail")
+        else:
+            calls.append("front")
+        return SimpleNamespace(csl={}, field_evidence={})
+
+    sequence = [locate_predict, extract_predict]
+    monkeypatch.setattr(dspy_extract, "get_llm_model", lambda *a, **k: None)
+    monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: sequence.pop(0))
+
+    result = dspy_extract._run_dspy_extraction(
+        "", "book", source_blocks=blocks, total_pages=20)
+
+    assert calls == ["front", "front"]
+    assert "publisher" not in result
+    assert "fallback_pages" not in result.get("_bibliographic_selection", {})
+
+
+def test_script_profile_distinguishes_cjk_books():
+    assert dspy_extract._script_profile("これは日本語のテキストです") == "japanese"
+    assert dspy_extract._script_profile("한국어 텍스트입니다") == "korean"
+    assert dspy_extract._script_profile("這是中文文本") == "chinese"
+    assert dspy_extract._script_profile("English text") == "latin"
+
+
+def test_cjk_tail_seeding_reads_end_pages():
+    blocks = [
+        {"id": f"p{i}", "text": f"正文第{i}頁", "physical_page_index": i - 1}
+        for i in range(1, 21)
+    ]
+    blocks[-1]["text"] = "清郭慶藩撰"
+    accepted: dict = {}
+    evidence: dict = {}
+
+    dspy_extract._seed_deterministic_candidates(
+        blocks, [], [],
+        {"document_type": "book", "selected_pages": [], "fallback_pages": [18, 19, 20]},
+        accepted, evidence, content_list=[], zones={})
+
+    assert accepted["author"] == [{"literal": "郭慶藩"}]
+    assert evidence["author"]

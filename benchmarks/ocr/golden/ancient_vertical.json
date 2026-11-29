@@ -1,0 +1,15 @@
+{
+  "id": "ancient-vertical-01",
+  "pdf": "ancient_vertical.pdf",
+  "language": "zh-Hant",
+  "text_direction": "vertical",
+  "source": "synthetic",
+  "columns": [
+    "學而時習之",
+    "不亦說乎",
+    "有朋自遠方來",
+    "人不知而不慍"
+  ],
+  "expected_text": "學而時習之不亦說乎有朋自遠方來人不知而不慍",
+  "notes": "Vertical CJK page: columns run right-to-left; characters run top-to-bottom. The PDF has no text layer."
+}

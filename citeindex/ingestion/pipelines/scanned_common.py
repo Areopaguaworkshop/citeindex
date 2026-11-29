@@ -287,6 +287,7 @@ def build_scanned_pipeline_result(
             "source_path": os.path.abspath(pdf_path),
             "ocr_engine": backend_name,
             "ocr_backend": backend_name,
+            "ocr_profile": config.ocr_profile,
             "reading_order": config.text_direction,
             "document_type": doc_type,
         },
@@ -294,7 +295,7 @@ def build_scanned_pipeline_result(
         "nodes": nodes,
     }
 
-    if backend_name == "glm-ocr":
+    if backend_name in {"glm-ocr", "gujicool-chat"}:
         document_json["metadata"]["ocr_model"] = config.ocr_model
         document_json["metadata"]["ollama_host"] = config.ollama_host
     if backend_name == "mineru":

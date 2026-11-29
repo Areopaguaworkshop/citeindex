@@ -264,6 +264,31 @@ class _HtmlMetadataParser(HTMLParser):
             self._curr_script = None
 
 
+_SURNAME_PARTICLES = frozenset(
+    {
+        "al",
+        "bin",
+        "da",
+        "de",
+        "del",
+        "della",
+        "den",
+        "der",
+        "di",
+        "du",
+        "el",
+        "la",
+        "le",
+        "st",
+        "ten",
+        "ter",
+        "van",
+        "von",
+    }
+)
+_CITATION_INITIAL = re.compile(r"^[A-Z][A-Z.\-]*$")
+
+
 def _format_author_dict(raw: Any) -> dict[str, str] | None:
     """Format an author name into CSL family/given or literal dict."""
     if isinstance(raw, dict):
@@ -288,11 +313,65 @@ def _format_author_dict(raw: Any) -> dict[str, str] | None:
             return {"family": family, "given": given} if given else {"literal": family}
         if re.search(r"[\u4e00-\u9fff]", raw):
             return {"literal": raw}
-        if " " in raw:
-            parts = raw.rsplit(" ", 1)
-            return {"family": parts[1].strip(), "given": parts[0].strip()}
+        tokens = raw.split()
+        if len(tokens) >= 3:
+            # Keep a surname particle with the family instead of treating it as
+            # a middle given name: "Mathias Van der Biest" -> family "Van der Biest".
+            for index, token in enumerate(tokens[1:-1], start=1):
+                if token.casefold().strip(".") in _SURNAME_PARTICLES:
+                    return {"family": " ".join(tokens[index:]), "given": " ".join(tokens[:index])}
+        if len(tokens) >= 2:
+            return {"family": tokens[-1], "given": " ".join(tokens[:-1])}
         return {"literal": raw}
     return None
+
+
+def _citation_line_families(blocks: list[dict]) -> list[str]:
+    """Read the publisher citation line: "Family Initials, Family Initials (2025)"."""
+    for block in blocks:
+        text = str(block.get("text") or "")
+        match = re.search(r"\bcitation:\s*(.+)", text, re.IGNORECASE)
+        if not match:
+            continue
+        line = re.split(r"\(\d{4}\)", match.group(1), maxsplit=1)[0]
+        families: list[str] = []
+        for part in line.split(","):
+            tokens = part.split()
+            if len(tokens) < 2:
+                continue
+            initial_index = None
+            for index, token in enumerate(tokens):
+                if _CITATION_INITIAL.fullmatch(token) and len(token.replace(".", "")) <= 4:
+                    initial_index = index
+            if initial_index is None:
+                continue
+            family = " ".join(tokens[:initial_index]).strip()
+            if family:
+                families.append(family)
+        if families:
+            return families
+    return []
+
+
+def _apply_citation_families(authors: list[dict], families: list[str]) -> list[dict]:
+    """Use the citation line to resolve an ambiguous family/given split in the byline."""
+    if not families or len(families) < len(authors):
+        return authors
+    corrected: list[dict] = []
+    for author, family in zip(authors, families, strict=False):
+        if "literal" in author or not author.get("family"):
+            corrected.append(author)
+            continue
+        full = " ".join(filter(None, (author.get("given"), author.get("family")))).strip()
+        if family.casefold() and full.casefold().endswith(family.casefold()):
+            given = full[: len(full) - len(family)].strip(" ,")
+            item = {"family": family}
+            if given:
+                item["given"] = given
+            corrected.append(item)
+        else:
+            corrected.append(author)
+    return corrected
 
 
 def publisher_author_evidence(blocks: list[dict]) -> tuple[list[dict], dict]:
@@ -307,6 +386,7 @@ def publisher_author_evidence(blocks: list[dict]) -> tuple[list[dict], dict]:
         if author and author not in authors:
             authors.append(author)
             spans.append({"block_id": block["id"], "quote": block["text"]})
+    authors = _apply_citation_families(authors, _citation_line_families(blocks))
     return authors, {"spans": spans}
 
 

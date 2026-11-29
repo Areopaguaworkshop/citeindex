@@ -1,0 +1,20 @@
+{
+  "id": "zhuangzi-50-51",
+  "pdf": "zhuangzi_50_51.pdf",
+  "language": "zh-Hant",
+  "text_direction": "vertical",
+  "source": "Zhuangzi-sample.pdf, pages 50-51 (user-provided)",
+  "license": "User-provided sample; verify redistribution rights before publishing",
+  "exact_text": false,
+  "required_passages": [
+    "夫支離其形者，猶足以養其身，",
+    "終其天年，",
+    "又況支離其德者乎！",
+    "孔子適楚，楚狂接輿遊其門曰：",
+    "鳳兮鳳兮，何如德之衰也！",
+    "山木自寇也，膏火自煎也。",
+    "桂可食，故伐之；漆可用，故割之。",
+    "人皆知有用之用，而莫知无用之用也。"
+  ],
+  "notes": "Two-page vertical scan from 莊子集解, 人間世. Page 50 is dense with interlinear commentary; page 51 closes with the 山木 passage. Scoring checks required passages in right-to-left reading order, not exact full-page transcription. The main text is split around commentary insertions."
+}

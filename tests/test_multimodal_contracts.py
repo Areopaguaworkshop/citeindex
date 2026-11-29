@@ -370,7 +370,9 @@ def test_media_repair_and_finalization(tmp_path, monkeypatch):
     proposal_path.write_text(json.dumps(proposal))
     orchestrator = CiteIndexIngestionOrchestrator(str(tmp_path / "corpus"))
     monkeypatch.setattr(orchestrator, "route_to_pipeline", lambda *a: result)
-    output = orchestrator.ingest(str(path), IngestionConfig(repair_proposal=str(proposal_path)))
+    output = orchestrator.ingest(
+        str(path), IngestionConfig(repair_proposal=str(proposal_path), media_enabled=True)
+    )
     assert output["status"] == "ok", output
     directory = Path(output["document_path"])
     exported = json.loads((directory / "csl-export.json").read_text())[0]
