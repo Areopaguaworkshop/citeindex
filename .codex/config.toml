@@ -1,3 +1,16 @@
 [mcp_servers.citeindex]
 command = "uvx"
-args = ["--from", "citeindex[mcp]", "citeindex-mcp", "--corpus-root", "./corpus"]
+args = ["--from", "citeindex[mcp]==0.17.0", "citeindex-mcp", "--corpus-root", "./corpus"]
+
+[mcp_servers.shutong]
+command = "/home/ajiap/.local/share/mise/installs/node/latest/bin/shutong-mcp"
+
+[mcp_servers.shutong.env]
+SHUTONG_CITEINDEX_BIN = "/home/ajiap/.local/bin/citeindex"
+SHUTONG_CORPUS_ROOT = "/home/ajiap/Projects/citeindex/corpus"
+SHUTONG_LIBRARY_ROOT = "/home/ajiap/Projects/citeindex/library"
+SHUTONG_STORAGE_DIR = "/home/ajiap/Projects/citeindex/.shutong"
+SHUTONG_INDEX_DB = "/home/ajiap/Projects/citeindex/.shutong/search.sqlite"
+
+[mcp_servers.wenbi]
+command = "/home/ajiap/.local/bin/wenbi-mcp"
