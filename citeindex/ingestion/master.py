@@ -172,6 +172,14 @@ class CiteIndexIngestionOrchestrator:
                     error_message=f"Unsupported input: {input_ref}",
                     next_action="Provide PDF, URL, or media file",
                 )
+            if resource_type == "media_disabled":
+                return self._failure(
+                    stage="detect_resource_type",
+                    source_id="unknown",
+                    error_code="media_disabled",
+                    error_message=f"Local media ingestion is opt-in: {input_ref}",
+                    next_action="Re-run with --media to ingest local audio or video",
+                )
 
             original_sha256 = file_sha256(input_ref) if os.path.isfile(input_ref) else None
             # Phase 1: Office/DJVU → convert to PDF before routing
@@ -661,6 +669,8 @@ class CiteIndexIngestionOrchestrator:
         if ext in _DJVU_EXTENSIONS:
             return "djvu_document", os.path.abspath(input_ref)
         if ext in _MEDIA_EXTENSIONS:
+            if not (config.media_enabled if config else False):
+                return "media_disabled", os.path.abspath(input_ref)
             return "media", os.path.abspath(input_ref)
         return "unsupported", input_ref
 

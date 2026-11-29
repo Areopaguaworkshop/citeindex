@@ -11,4 +11,5 @@ __all__ = [
     "reading_order",
     "scanned_pdf",
     "url_article",
+    "vertical_cjk",
 ]

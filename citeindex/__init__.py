@@ -13,7 +13,15 @@ CLI:
     citeindex https://example.com/article
 """
 
-__version__ = "0.16.0"
+__version__ = "0.17.0"
+
+try:
+    from dotenv import load_dotenv
+
+    # Local provider credentials live in an ignored .env file.
+    load_dotenv()
+except ImportError:  # pragma: no cover - python-dotenv is a base dependency
+    pass
 
 from citeindex.ingestion import CiteIndexIngestionOrchestrator
 from citeindex.ingestion.models import IngestionConfig, IngestionFailure, PipelineResult

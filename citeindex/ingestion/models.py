@@ -16,15 +16,20 @@ OUTPUT_MODES: tuple[str, ...] = get_args(OutputMode)
 # cloud engines normalize their output into the same content_list contract.
 OCREngine = Literal[
     "mineru",
+    "paddleocr",
     "glm-ocr",
     "kandian",
     "gujicool",
+    "gujicool-chat",
     "google-docai",
     "azure-docint",
     "openai",
     "ollama",
 ]
 OCR_ENGINES: tuple[str, ...] = get_args(OCREngine)
+
+OCRProfile = Literal["standard", "ancient-cjk"]
+OCR_PROFILES: tuple[str, ...] = get_args(OCRProfile)
 
 # One comma-separated part of a page selection: "6", "1-6", or "-3".
 _PAGE_PART_RE = re.compile(r"^(?:\d+\s*-\s*\d+|-\s*\d+|\d+)$")
@@ -89,18 +94,20 @@ class IngestionLogEntry:
 class IngestionConfig:
     """Configuration parameters passed through the ingestion pipeline."""
     llm_model: str = "ollama/deepseek-v4.1-flash:cloud"
-    ocr_engine: str = "mineru"
-    ocr_model: str = "glm-ocr:latest"
+    ocr_profile: OCRProfile = "standard"
+    ocr_engine: str | None = None
+    ocr_model: str | None = None
     ollama_host: str = "http://localhost:11434"
     ocr_max_cloud_pages: int | None = None
     ocr_cache: bool = True
+    ocr_punctuate: bool = False
     mineru_backend: str = "pipeline"
     mineru_timeout: int = 3600
     mineru_chunk_pages: int | str = "auto"
-    text_direction: str = "horizontal"
+    text_direction: str | None = None
     vertical_lang: str = "ch"
     lang: str = "auto"
-    page_range: str = "1-10, -3"
+    page_range: str = "1-7"
     # Scoped extraction: process only these pages and anchor the record
     # identity to the source file instead of the page Merkle tree.
     pages: str | None = None
@@ -137,6 +144,7 @@ class IngestionConfig:
     online_enrich_ai_model: str | None = None
     online_enrich_ai_domains: tuple[str, ...] = ("doi.org", "crossref.org", "openlibrary.org", "datacite.org")
     enrich_proposal: str | None = None
+    media_enabled: bool = False  # local audio/video ingestion is opt-in
     media_asr_backend: str = "whisperx"  # whisperx or opt-in wenbi
     wenbi_asr_provider: str = "funasr"  # explicit; never Wenbi auto/implicit cloud
     wenbi_whisper_model: str = "large-v3-turbo"
@@ -148,7 +156,21 @@ class IngestionConfig:
             raise ValueError(
                 f"output_mode must be one of {', '.join(OUTPUT_MODES)}; got {self.output_mode!r}"
             )
-        direction = str(self.text_direction or "horizontal").strip().lower()
+        if self.ocr_profile not in OCR_PROFILES:
+            raise ValueError(f"ocr_profile must be one of {', '.join(OCR_PROFILES)}; got {self.ocr_profile!r}")
+        if self.ocr_profile == "ancient-cjk":
+            # Local by default: no API key, line geometry, offline after the
+            # one-time model download.
+            default_engine, default_model, default_direction = "paddleocr", "", "vertical"
+        else:
+            default_engine, default_model, default_direction = "mineru", "glm-ocr:latest", "horizontal"
+        if self.ocr_engine is None:
+            self.ocr_engine = default_engine
+        if self.ocr_model is None:
+            self.ocr_model = default_model
+        if self.text_direction is None:
+            self.text_direction = default_direction
+        direction = str(self.text_direction).strip().lower()
         if direction in {"vertical-rl", "vertical_rl", "rtl", "tblr"}:
             direction = "vertical"
         if direction not in {"horizontal", "auto", "vertical"}:
@@ -164,6 +186,8 @@ class IngestionConfig:
             raise ValueError("ocr_max_cloud_pages must be a positive integer or None")
         if not isinstance(self.ocr_cache, bool):
             raise ValueError("ocr_cache must be a boolean")
+        if not isinstance(self.ocr_punctuate, bool):
+            raise ValueError("ocr_punctuate must be a boolean")
         if self.pages is not None:
             validate_pages_spec(self.pages)
             self.pages = self.pages.strip()

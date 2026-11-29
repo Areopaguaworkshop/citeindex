@@ -1,6 +1,6 @@
 ---
 name: citation-verification
-description: Verify CiteIndex output against its original source, with quotation-backed CSL corrections
+description: Verify CiteIndex output against its original source, recover missing CSL fields from the copyright or colophon page, and apply quotation-backed corrections
 ---
 
 # CiteIndex citation verification
@@ -72,6 +72,48 @@ belongs to a different role or work. For example, a footer design credit
 can support removing a mistakenly extracted author. Record the supporting
 location and confirm the field is absent after re-ingestion. A removal
 preserves the original value and locator in the repair audit.
+
+## Missing-field recovery: copyright / colophon sweep
+
+Run this when `citation_verify` or a stored `csl.json` shows
+`_citation_status: incomplete`, a required field is missing or `unverified`,
+or `_review_queue` names a field the record needs:
+
+- book: `title`, `author` or `editor`, `issued`, `publisher`
+- chapter or entry: `container-title`, `page`, and the contribution author
+
+Skip it when the cited pages cannot carry the field, such as a chapter excerpt
+without front matter. Report `needs-review` instead; never invent a value.
+
+1. **Get block text.** A full run has `document.json`; a `csl_evidence` run has
+   `source_blocks.json`. A `csl_only` record has neither: re-run once with
+   `--output-mode csl_evidence` and the same OCR engine, profile and page window.
+2. **Find the imprint page.** Rank pages by marker density, searching the last
+   ten and first ten pages first. Read `references/copyright-page.md` for the
+   marker list, CJK role grammar, date forms, and locator rules. If no page
+   reaches two markers, report the best candidates and stop.
+3. **Extract only printed evidence.** Match a person to a role verb
+   (`撰/著/編/輯/點校/校注/譯`); strip dynasty qualifiers (`清/明/宋/元`).
+   Copy the exact quote and block id; derive `char_start`/`char_end` with
+   `block_text.find(quote)` as the validator does.
+4. **Build the proposal** with the schema above. Use `old_value: null` when the
+   field is currently missing; otherwise copy the exact current value. One entry
+   per field, `status: proposed`, and a `reason` naming the imprint page.
+5. **Re-ingest, do not edit.**
+   `citeindex <source> --repair-proposal proposal.json --output-mode full --verify-citations`
+   with the same OCR settings and page window. This regenerates `csl.json`,
+   field status, content hash, Merkle root, folder name and library Markdown.
+6. **Re-verify.** Call `citation_verify` on the new record. Confirm the repaired
+   fields are `source-supported`, the review queue no longer names them, and
+   `ingestion_output.json` records each applied proposal under
+   `sub_pipeline_outputs.citation_repair.applied`. If an `ambiguous_span` or a
+   conflicting edition appears, return to the verification rules above.
+
+A repair run re-extracts the source, so `old_value` must match that run's CSL.
+Build the proposal immediately after the run that produced the candidate; if a
+value drifts, rebuild once from the new `csl.json` instead of weakening the
+checks. A page outside the OCR window needs an expanded `--pages` window, which
+changes the scoped record identity; say so in the report.
 
 ## Constrained registry enrichment
 

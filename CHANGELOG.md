@@ -1,8 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.17.0 — 2026-11-29
 
-- Added the `output_mode` option to MCP ingestion tools, including `csl_only` for citation-only records.
+- Added a local **PaddleOCR** OCR backend and made it the `ancient-cjk`
+  default: vertical columns, line polygons, no API key, offline after the
+  one-time model download.
+- Added vertical CJK layout handling: right-to-left columns, header/footer
+  classification, and interlinear note detection for OCR blocks with geometry.
+- Added Chinese, Japanese, and Korean citation recovery: title-page role
+  seeding (`撰/著/編/輯/點校`) and a focused end-of-book colophon pass for
+  `牌記` / `奥付` / `간기` when front matter is incomplete.
+- Changed the default citation window to `1-7`; the locator still reads the
+  last three pages for end-of-book colophons.
+- Added opt-in cloud OCR adapters for Gujicool Chat, Google Document AI,
+  Azure Document Intelligence, OpenAI, and Ollama, with optional
+  punctuation and OCR profiles.
+- Local media ingestion is now opt-in (`--media`); the `media` extra installs
+  only probe/download tools and `media-asr` carries WhisperX.
+- Extended the bundled `citation-verification` skill with a copyright/colophon
+  sweep that repairs missing fields through `--repair-proposal`.
+- Improved URL author names: surname particles stay with the family name, and
+  the publisher citation line supplies author initials and order.
+- Added the Zhuangzi OCR golden fixture and comparison harness, and the
+  `output_mode` option for MCP ingestion (including `csl_only`).
 
 ## v0.16.0 — 2026-11-18
 

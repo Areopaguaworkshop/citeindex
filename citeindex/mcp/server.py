@@ -25,7 +25,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from citeindex import __version__, ingest
-from citeindex.ingestion.models import IngestionConfig, OCREngine, OutputMode
+from citeindex.ingestion.models import IngestionConfig, OCREngine, OCRProfile, OutputMode
 from citeindex.ingestion.url_security import validate_public_url
 
 from . import library, skills
@@ -222,16 +222,20 @@ def _job_result(job_id: str, future: Future[dict[str, Any]], timeout: float = 0)
 @mcp.tool(annotations=CORPUS_WRITE)
 def ingest_source(
     input_ref: str, verify: bool = False, deep: bool | None = None, llm: bool | None = None,
-    pages: str | None = None, ocr_engine: OCREngine = "mineru",
+    pages: str | None = None, ocr_engine: OCREngine | None = None,
+    ocr_profile: OCRProfile = "standard", ocr_model: str | None = None,
     ocr_max_cloud_pages: int | None = None, ocr_cache: bool = True,
+    ocr_punctuate: bool = False,
+    media: bool = False,
     media_asr_backend: Literal["whisperx", "wenbi"] = "whisperx",
-    text_direction: Literal["horizontal", "auto", "vertical", "vertical-rl"] = "horizontal",
+    text_direction: Literal["horizontal", "auto", "vertical", "vertical-rl"] | None = None,
     repair_proposal: str | None = None, output_mode: OutputMode = "full",
 ) -> dict[str, Any]:
     """Queue a PDF, Office, DjVu, media file or public URL for ingestion.
 
     Set output_mode to csl_only for citation-only ingestion or csl_evidence to keep evidence blocks.
     Local sources and repair proposal files require a configured input root.
+    Set media to true to ingest a local audio or video file; it is off by default.
     Poll ingestion_status with the returned job ID. deep and llm default to
     the shared pipeline settings. Set text_direction to vertical for
     top-to-bottom, right-to-left ancient CJK. Review citation evidence after completion.
@@ -242,8 +246,11 @@ def ingest_source(
     else:
         input_ref = str(resolve_input_file(input_ref))
     options = IngestionConfig(
-        verify_citations=verify, pages=pages, ocr_engine=ocr_engine,
+        verify_citations=verify, pages=pages, ocr_profile=ocr_profile,
+        ocr_engine=ocr_engine, ocr_model=ocr_model,
         ocr_max_cloud_pages=ocr_max_cloud_pages, ocr_cache=ocr_cache,
+        ocr_punctuate=ocr_punctuate,
+        media_enabled=media,
         media_asr_backend=media_asr_backend, text_direction=text_direction, output_mode=output_mode,
         repair_proposal=str(resolve_input_file(repair_proposal)) if repair_proposal else None,
     )

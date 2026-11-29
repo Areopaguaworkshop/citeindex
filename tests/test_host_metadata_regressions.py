@@ -34,7 +34,7 @@ def test_bibliographic_selection_bounds_and_type(monkeypatch, source_type):
             ])
     monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: predict)
     selected, audit = dspy_extract.locate_bibliographic_pages(
-        blocks, 100, IngestionConfig(), None, "book")
+        blocks, 100, IngestionConfig(page_range="1-10, -3"), None, "book")
     assert {b["page"] for b in seen} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 98, 99, 100}
     assert [b["id"] for b in selected] == ["p1", "p100"]
     assert audit["document_type"] == source_type
@@ -240,3 +240,9 @@ def test_pageindex_ranges_rank_original_colophon(monkeypatch):
         candidate_regions=[{"role": "imprint", "start_page": 101, "end_page": 101}])
     assert calls[0]["source_blocks"][0]["id"] == "colophon"
     assert len(calls) <= 2
+
+
+def test_default_citation_window_is_front_matter_only():
+    from citeindex.ingestion.models import IngestionConfig
+
+    assert IngestionConfig().page_range == "1-7"

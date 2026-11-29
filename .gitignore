@@ -51,9 +51,17 @@ entities.json
 
 # Authority benchmark API cache (benchmarks/authority/reports/ is committed as frozen evidence)
 benchmarks/authority/cache/
-
+# OCR golden reports are local benchmark output
+benchmarks/ocr/golden/reports/
+# User-provided OCR samples; verify redistribution rights before committing
+/Zhuangzi-sample.pdf
+/Zhuangzi-jishi-Guoqingpan-庄子集.pdf
+benchmarks/ocr/golden/zhuangzi_50_51.pdf
 # Local agent caches / machine settings
 .omx/
 .claude/settings.local.json
 .archify/
 .shutong/
+
+# Free ancient-CJK OCR benchmark workspace (vendored repos, venv, model outputs)
+benchmarks/ocr/free/
