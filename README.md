@@ -276,6 +276,27 @@ this multimodal pilot.
 Predictions and source review are local ignored artifacts under
 `benchmarks/citations/predictions/` and `benchmarks/citations/reports/`.
 
+### PLOS ONE 1,000-record CSL benchmark (2026-11-30)
+
+A same-version HTML benchmark ran CiteIndex over 1,000 open-access PLOS ONE
+articles from 2024-2025 with `--output-mode csl_only --verify-citations`. The
+reference is Crossref metadata for the same DOI, not an independent gold label.
+
+- **999/1,000 usable records**; one 300-second timeout, not a wrong extraction.
+- **999/1,000 (99.9%) agreement** on title, first-author family, issued year,
+  DOI and container; Wilson 95% interval 99.4%-99.98%.
+- **100% strict record agreement** among usable records.
+- 2024: 499/500; 2025: 500/500.
+
+The live report is
+[warehouse.ajiacloud.org/plos-1000.html](https://warehouse.ajiacloud.org/plos-1000.html).
+
+This is agreement with Crossref, not independent accuracy. PLOS exposes
+Highwire `citation_*` tags and Crossref describes the same published version,
+so both sides share publisher provenance. The result does not cover scanned
+PDFs, HTML without publisher metadata, other publishers or non-Latin sources.
+A 100-record human review is sampled separately and is still pending.
+
 ### Digital PDF two-category core-requirement benchmark (2026-09-26)
 
 A focused 16-source **digital-PDF** slice was re-benchmarked against the
