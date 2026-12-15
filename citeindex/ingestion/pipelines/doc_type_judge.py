@@ -1,23 +1,7 @@
 """Deterministic document-type judge that runs before extraction.
 
-The judge answers one question — is this work a book, a paper or a thesis —
-from printed markers and page count alone. No model call, no network, no
-randomness: the same blocks always produce the same verdict, so a measurement
-can attribute a change to the stage that made it.
-
-Stage 2 contract: :func:`judge_document_type` returns its verdict for the
-record, and nothing reads it back yet. ``doc_type``, prompts, deterministic
-seeds and the page locator keep their existing behaviour until a later stage
-wires the verdict into policy.
-
-Signals are evaluated in priority order:
-
-1. an explicit ``override``;
-2. thesis markers;
-3. book markers (including a publisher-suffix line);
-4. paper markers;
-5. page count (``>= 60`` without a DOI; ``<= 12`` with a DOI or abstract);
-6. the ``book`` default.
+Uses bibliographic page roles and printed markers without a model call.
+The verdict is recorded for comparison with the extraction route.
 
 Every evidence entry quotes the matched stretch of the block text verbatim, so
 an auditor can locate the claim in the source. Non-textual signals (override,
@@ -29,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-DOCUMENT_TYPES: tuple[str, ...] = ("book", "paper", "thesis")
+DOCUMENT_TYPES: tuple[str, ...] = ("book", "paper", "thesis", "chapter", "paper-conference", "entry-encyclopedia", "report")
 
 # Documented confidence ladder (see the stage plan).
 CONFIDENCE_OVERRIDE = 1.0
@@ -186,13 +170,74 @@ def _verdict(document_type: str, evidence: list[dict[str, str]]) -> dict[str, An
     return {"type": document_type, "confidence": confidence, "evidence": list(evidence)}
 
 
+# Match explicit document labels near the start. General references to these
+# genres elsewhere in an article or book provide weak evidence.
+_OPENING_LABELS = {
+    "thesis": re.compile(
+        r"^\s*(?:doctoral thesis|master[’']?s thesis|thèse de doctorat|dissertation zur|"
+        r"автореферат диссертации|[博硕碩]士学位论文|[博碩]士學位論文|"
+        r"[博修]士論文|dissertatio inauguralis)", re.I | re.M
+    ),
+    "chapter": re.compile(r"\bcite this chapter\b|^\s*(?:chapter|chapitre|kapitel|глава|caput)"
+                          r"\s+[\divxlc]+\b|^\s*第[一二三四五六七八九十\d]+章", re.I | re.M),
+    "paper-conference": re.compile(r"^\s*(?:paper presented at|conference paper|"
+                                   r"communication présentée|conference proceedings paper)\b", re.I | re.M),
+    "entry-encyclopedia": re.compile(r"\bcite this (?:encyclopedia )?entry\b|"
+                                     r"^\s*(?:encyclopedia entry|lexikonartikel)\b", re.I | re.M),
+    "report": re.compile(r"^\s*(?:technical report|research report|rapport technique|"
+                         r"forschungsbericht|технический отч[её]т|研究報告|技术报告|技術報告)\b", re.I | re.M),
+    "paper": re.compile(r"\bcite this article\b|^\s*(?:original article|research article|"
+                        r"article scientifique|originalarbeit|научная статья|原著論文|研究论文)\b", re.I | re.M),
+}
+
+
+def _opening_verdict(blocks: Any, page_count: int | None):
+    """Classify explicit labels using the page ranker to exclude contents."""
+    if not isinstance(page_count, int) or page_count < 1:
+        return None
+    from .frontmatter import rank_bibliographic_roles
+
+    located = [b for b in blocks or [] if isinstance(b, dict)
+               and isinstance(b.get("physical_page_index"), int)
+               and isinstance(b.get("text"), str)]
+    ranks = rank_bibliographic_roles(located, page_count)
+    contents = {row["page"] for row in ranks["contents"]}
+    article_pages = {row["page"] for row in ranks["article_header"]}
+    chapter_pages = {row["page"] for row in ranks["chapter_opening"]}
+    matches = {}
+    for block in located:
+        page = block["physical_page_index"] + 1
+        if not 1 <= page <= min(6, page_count) or page in contents:
+            continue
+        for kind, pattern in _OPENING_LABELS.items():
+            match = pattern.search(block["text"])
+            if not match or kind in matches:
+                continue
+            quote = match.group().strip()
+            if kind == "chapter" and not quote.lower().startswith("cite this"):
+                # A chapter heading in a full book is evidence about its structure.
+                # Require an opening excerpt with an article-style identifier or abstract.
+                if page_count > 35 or page not in chapter_pages & article_pages:
+                    continue
+                if any(row["page"] < page and row["score"] >= 6 for row in ranks["imprint"]):
+                    continue
+            matches[kind] = [{"block_id": str(block.get("id", "")),
+                              "quote": quote, "signal": "opening_label"}]
+    if "thesis" in matches:
+        return _verdict("thesis", matches["thesis"])
+    if len(matches) == 1:
+        kind, evidence = next(iter(matches.items()))
+        return _verdict(kind, evidence)
+    return None
+
+
 def judge_document_type(
     blocks: Any,
     *,
     page_count: int | None = None,
     override: str | None = None,
 ) -> dict[str, Any]:
-    """Judge whether the supplied blocks describe a book, paper or thesis.
+    """Judge the source type. The internal label paper denotes a journal article.
 
     Parameters
     ----------
@@ -202,7 +247,7 @@ def judge_document_type(
     page_count
         Physical page count when the caller knows it; enables the length rule.
     override
-        An explicit ``book``/``paper``/``thesis`` choice. Unknown values are
+        An explicit supported internal type. Unknown values are
         ignored so a misconfigured override cannot invent a type.
 
     Returns
@@ -221,6 +266,24 @@ def judge_document_type(
             "evidence": [{"block_id": "", "quote": str(override).strip(), "signal": "override"}],
         }
 
+    if isinstance(page_count, int) and page_count > 0:
+        from .identifiers import weighted_type
+
+        scores, winner, margin, proof, ignored = weighted_type(blocks or [], page_count)
+        # Generic words such as "issue" and "degree of" in body prose
+        # cannot establish the type. Strong late imprints are scored above.
+        body = {b["id"] for b in blocks or [] if isinstance(b, dict) and b.get("id")
+                and isinstance(b.get("physical_page_index"), int) and b["physical_page_index"] >= 6}
+        items = [(key, text) for key, text in items if key not in ignored and key not in body]
+        if ignored:
+            blocks = [b for b in blocks if not isinstance(b, dict) or b.get("id") not in ignored]
+    else:
+        scores = {}
+
+    opening = _opening_verdict(blocks, page_count)
+    if opening:
+        return dict(opening, type_scores=scores)
+
     found = _collect_signals(items)
     thesis_evidence = found["thesis"]
     book_evidence = found["book"]
@@ -231,6 +294,9 @@ def judge_document_type(
     # signals, and it goes to book exactly then.
     if thesis_evidence:
         return _verdict("thesis", thesis_evidence)
+    if scores and scores[winner] >= 40 and proof:
+        return dict(type=winner, confidence=0.9 if margin >= 15 else 0.7,
+                    evidence=proof, type_scores=scores, score_margin=margin)
     if book_evidence or paper_evidence:
         winner = (_resolve_book_paper_tie(book_evidence, paper_evidence)
                   if book_evidence and paper_evidence

@@ -48,7 +48,8 @@ def _run_extraction(monkeypatch, blocks, total_pages, locate, extract, config=No
     monkeypatch.setattr(dspy_extract, "get_llm_model", lambda *a, **k: None)
     monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: queue.pop(0))
     result = dspy_extract._run_dspy_extraction(
-        "", "book", config=config, source_blocks=blocks, total_pages=total_pages)
+        "", "book", config=config or IngestionConfig(evidence_window="range"),
+        source_blocks=blocks, total_pages=total_pages)
     return result, calls
 
 
@@ -220,7 +221,8 @@ def test_locator_failure_still_extracts_over_window(monkeypatch):
     monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: predict)
     result = dspy_extract._run_dspy_extraction(
         "", "book", source_blocks=blocks, total_pages=1)
-    assert result["_bibliographic_selection"] == {"status": "failed"}
+    assert result["_bibliographic_selection"]["status"] == "failed"
+    assert result["_bibliographic_selection"]["locator_calls"] == 1
     assert result["title"] == TITLE
 
 
@@ -246,3 +248,63 @@ def test_extraction_window_excludes_pages_outside_config(monkeypatch):
     assert any("Page 1 text" in text for text in texts)
     assert all("Page 10 text" not in text for text in texts)
     assert result["_bibliographic_selection"]["selected_pages"][0]["page"] == 1
+
+
+def test_hybrid_uses_specialized_signatures_and_recovers_ranked_imprint(monkeypatch):
+    blocks = _blocks([(1, TITLE), (8, "Copyright © 2019")])
+    for kind, signature in (
+        ("book", dspy_extract.ExtractBookMetadata),
+        ("article-journal", dspy_extract.ExtractJournalArticleMetadata),
+        ("chapter", dspy_extract.ExtractChapterMetadata),
+        ("thesis", dspy_extract.ExtractThesisMetadata),
+    ):
+        signatures = []
+
+        def predict(selected_signature):
+            if selected_signature is dspy_extract.LocateBibliographicPages:
+                return lambda **kwargs: _locate(kind, [(1, TITLE)])
+            signatures.append(selected_signature)
+
+            def extract(**kwargs):
+                if any(block["id"] == "p8_b1" for block in kwargs["source_blocks"]):
+                    return SimpleNamespace(
+                        csl={"issued": {"date-parts": [[2019]]}},
+                        field_evidence={"issued": {"block_id": "p8_b1", "quote": "Copyright © 2019"}},
+                    )
+                return SimpleNamespace(csl={}, field_evidence={})
+
+            return extract
+
+        monkeypatch.setattr(dspy_extract, "get_llm_model", lambda *a, **k: None)
+        monkeypatch.setattr(dspy_extract.dspy, "Predict", predict)
+        result = dspy_extract._run_dspy_extraction(
+            "", "book", config=IngestionConfig(),
+            source_blocks=blocks, total_pages=10,
+        )
+        assert signatures[0] is signature
+        audit = result["_bibliographic_selection"]
+        assert audit["extraction_signature"] == signature.__name__
+        if kind == "book":
+            assert audit["recovery_pages"] == [8]
+            assert result["issued"] == {"date-parts": [[2019]]}
+
+
+def test_pdf_role_evidence_distinguishes_title_components_and_contributors():
+    text = ("The Knowledge Contract\nPolitics and Paradigms in the Academic Workplace\n"
+            "Series: Academic Studies\nEdited by Jane Doe\nTranslated by John Roe")
+    blocks = _blocks([(1, text)])
+    for field, value, quote, expected in (
+        ("title", TITLE, "The Knowledge Contract", False),
+        ("title", "The Knowledge Contract", "The Knowledge Contract", True),
+        ("subtitle", "Politics and Paradigms in the Academic Workplace",
+         "Politics and Paradigms in the Academic Workplace", True),
+        ("title", "Academic Studies", "Academic Studies", False),
+        ("collection-title", "Academic Studies", "Academic Studies", True),
+        ("author", [{"literal": "Jane Doe"}], "Jane Doe", False),
+        ("editor", [{"literal": "Jane Doe"}], "Jane Doe", True),
+        ("editor", [{"literal": "John Roe"}], "John Roe", False),
+        ("translator", [{"literal": "John Roe"}], "John Roe", True),
+    ):
+        verified, _ = evaluate_block_evidence(
+            field, value, {"block_id": "p1_b1", "quote": quote}, blocks)
+        assert bool(verified) is expected, (field, value)

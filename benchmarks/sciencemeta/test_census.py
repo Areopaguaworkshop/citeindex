@@ -14,6 +14,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import census
 
+
+def test_default_command_runs_without_an_ocr_page_cap(tmp_path, monkeypatch):
+    command = ["test-citeindex"]
+    monkeypatch.setattr(census, "build_command", lambda *args, **kwargs: command)
+
+    def run_source(actual, timeout, stdout, stderr, env):
+        assert actual == command
+        stdout.write_text(json.dumps({"status": "ok", "standardized_csl_json": {"title": "Book"}}))
+        return 0, None
+
+    monkeypatch.setattr(census, "run_source", run_source)
+    prediction = census.run_attempt(
+        {"id": "book"}, attempt=1, attempt_dir=tmp_path, page_range="1-6",
+        timeout=10, workers=1,
+    )
+    assert prediction["status"] == "ok"
+
 # Keys ``benchmarks/citations/ingest.py`` writes; the census adds ``protocol``.
 INGEST_KEYS = {
     "id", "attempt", "modality", "status", "seconds", "csl", "error", "returncode",

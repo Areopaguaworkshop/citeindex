@@ -57,6 +57,10 @@ benchmarks/ocr/golden/reports/
 /Zhuangzi-sample.pdf
 /Zhuangzi-jishi-Guoqingpan-庄子集.pdf
 benchmarks/ocr/golden/zhuangzi_50_51.pdf
+# Planning/report artifacts (HTML plans, delivery bundles, visual checks)
+# Already-tracked documents stay in history; new ones are not committed.
+docs/
+
 # Local agent caches / machine settings
 .omx/
 .claude/settings.local.json

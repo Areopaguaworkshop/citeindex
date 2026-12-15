@@ -245,4 +245,4 @@ def test_pageindex_ranges_rank_original_colophon(monkeypatch):
 def test_default_citation_window_is_front_matter_only():
     from citeindex.ingestion.models import IngestionConfig
 
-    assert IngestionConfig().page_range == "1-7"
+    assert IngestionConfig().page_range == "1-6"
