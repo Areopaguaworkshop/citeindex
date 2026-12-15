@@ -107,7 +107,7 @@ class IngestionConfig:
     text_direction: str | None = None
     vertical_lang: str = "ch"
     lang: str = "auto"
-    page_range: str = "1-7"
+    page_range: str = "1-6"
     # Scoped extraction: process only these pages and anchor the record
     # identity to the source file instead of the page Merkle tree.
     pages: str | None = None
@@ -131,7 +131,7 @@ class IngestionConfig:
     # Identifier-first fill: authority data only for fields the source left empty.
     registry_fill: bool = False
     review_threshold: float = 0.80
-    evidence_window: str = "range"
+    evidence_window: str = "hybrid"
     zone_ranking: bool = True
     # Default-on release is gated on the independent enrichment benchmark.
     online_enrich: bool = False
@@ -193,8 +193,8 @@ class IngestionConfig:
             self.pages = self.pages.strip()
         if not isinstance(self.registry_fill, bool):
             raise ValueError("registry_fill must be a boolean")
-        if self.evidence_window not in {"locator", "range"}:
-            raise ValueError("evidence_window must be locator or range")
+        if self.evidence_window not in {"locator", "range", "hybrid"}:
+            raise ValueError("evidence_window must be locator, range, or hybrid")
         if not 0.0 <= float(self.review_threshold) <= 1.0:
             raise ValueError("review_threshold must be between 0 and 1")
         providers = self.online_enrich_providers

@@ -121,19 +121,20 @@ def test_page_count_long_document_is_book():
 
 
 def test_long_document_with_a_bare_doi_gets_no_length_verdict():
-    # '>= 60 without a DOI' is the page-count rule; a bare DOI defeats it and
-    # the run falls through to the documented default.
+    # A bare DOI on page 1 is in the preferred front zone, so the weighted
+    # paper score reaches 40 and wins without using the page-count rule.
     result = judge_document_type(_blocks("10.1234/abcd-ef"), page_count=300)
-    assert result["type"] == "book"
-    assert result["confidence"] == 0.3
-    assert result["evidence"][0]["signal"] == "default"
+    assert result["type"] == "paper"
+    assert result["confidence"] == 0.9
+    assert result["type_scores"]["paper"] == 40
+    assert result["evidence"][0]["signal"] == "DOI"
 
 
 def test_page_count_short_document_with_doi_is_paper():
     result = judge_document_type(_blocks("10.1234/abcd-ef"), page_count=8)
     assert result["type"] == "paper"
-    assert result["confidence"] == 0.6
-    assert result["evidence"][0]["signal"] == "page_count"
+    assert result["confidence"] == 0.9
+    assert result["type_scores"]["paper"] == 40
 
 
 def test_page_count_short_document_without_doi_is_not_paper():
@@ -196,3 +197,26 @@ def test_blocks_are_not_mutated():
     snapshot = [dict(block) for block in blocks]
     judge_document_type(blocks)
     assert blocks == snapshot
+
+
+def test_located_document_types_use_opening_evidence():
+    examples = [
+        ("Typis\nISBN", "book", 100),
+        ("Research Article\nAbstract\nPublished by Example Press", "paper", 10),
+        ("Chapter 2\nAbstract\nDOI: 10.1234/chapter", "chapter", 18),
+        ("Dissertatio inauguralis\nISBN", "thesis", 96),
+        ("Technical report 2026-03", "report", 24),
+        ("Cite this encyclopedia entry", "entry-encyclopedia", 3),
+        ("Paper presented at the Example Conference", "paper-conference", 8),
+    ]
+    for text, expected, page_count in examples:
+        blocks = [{"id": "p1", "text": text, "physical_page_index": 0}]
+        result = judge_document_type(blocks, page_count=page_count)
+        assert result["type"] == expected
+        assert all(e["quote"] in text for e in result["evidence"])
+
+
+def test_full_book_with_chapter_heading_keeps_book_type():
+    blocks = [{"id": "p1", "text": "ISBN", "physical_page_index": 0},
+              {"id": "p4", "text": "Chapter 1\nAbstract", "physical_page_index": 3}]
+    assert judge_document_type(blocks, page_count=90)["type"] == "book"

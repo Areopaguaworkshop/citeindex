@@ -157,8 +157,8 @@ def main() -> None:
         "--page-range",
         "--citation-pages",
         "-p",
-        default="1-7",
-        help='Citation search pages, 1-based physical PDF positions; -3 means last 3 (default: "1-7")',
+        default="1-6",
+        help='Citation search pages, 1-based physical PDF positions; -3 means last 3 (default: "1-6")',
     )
     parser.add_argument(
         "--type",
@@ -239,8 +239,8 @@ def main() -> None:
                         help="Enrich PDF metadata from registries (development opt-in; release benchmark pending)")
     parser.add_argument("--zone-ranking", action=argparse.BooleanOptionalAction, default=True,
                         help="Order prompt blocks by zone before extraction (disable to A/B the ranking)")
-    parser.add_argument("--evidence-window", choices=("locator", "range"), default="locator",
-                        help="locator: extract from the pages the locator chose; range: every block in --citation-pages")
+    parser.add_argument("--evidence-window", choices=("locator", "range", "hybrid"), default="hybrid",
+                        help="hybrid: use Python for clear cases and the LLM locator otherwise; locator: always use the LLM; range: extract every block in --citation-pages")
     parser.add_argument("--review-threshold", type=float, default=0.80,
                         help="Queue a field for review when its confidence falls below this value")
     parser.add_argument(

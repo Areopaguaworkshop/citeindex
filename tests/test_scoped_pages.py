@@ -290,6 +290,12 @@ def test_digital_extraction_reads_only_the_scoped_pages(monkeypatch, tmp_path):
     )
 
     assert calls == [[1, 2, 3, 4, 5, 6]]
+    block = result.extra["source_blocks"][0]
+    assert (block["id"], block["text"]) == ("p1_b1", "Alpha page 1")
+    assert block["bbox"][0] == pytest.approx(72)
+    assert block["page_size"] == [595, 842]
+    assert block["max_font_size"] == 11
+    assert block["reading_order"] == 0
     pages = result.document_json["structure"]["pages"]
     assert [page["page_number"] for page in pages] == [1, 2, 3, 4, 5, 6]
     # Physical numbering is preserved: page 1 of the artifact is PDF page 1.
@@ -299,6 +305,26 @@ def test_digital_extraction_reads_only_the_scoped_pages(monkeypatch, tmp_path):
     # Nodes and Merkle exist only to feed the root, so neither is built.
     assert result.document_json["nodes"] == []
     assert result.merkle_tree is None
+
+
+def test_scanned_evidence_preserves_ocr_layout(monkeypatch, tmp_path):
+    source = _make_pdf(tmp_path / "scan.pdf")
+    monkeypatch.setattr(scanned_common, "extract_metadata_with_dspy_priority", lambda **kwargs: {})
+    result = scanned_common.build_scanned_pipeline_result(
+        pdf_path=str(source),
+        backend_name="test",
+        source_type="scanned_pdf",
+        config=IngestionConfig(pages="3", use_pageindex=False),
+        content_list=[{"type": "text", "text": "Title", "page_idx": 2,
+                       "bbox": [10, 20, 100, 40], "confidence": 0.91}],
+        document_structure={},
+        page_paragraphs=[(3, ["Title"])],
+    )
+    block = result.extra["source_blocks"][0]
+    assert (block["id"], block["physical_page_index"], block["text"]) == ("ocr_0", 2, "Title")
+    assert block["bbox"] == [10, 20, 100, 40]
+    assert block["confidence"] == 0.91
+    assert block["reading_order"] == 0
 
 
 def test_scanned_lane_forwards_the_range_to_mineru(monkeypatch, tmp_path):

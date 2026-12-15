@@ -54,11 +54,20 @@ def _extract_pages(pdf_path: str, pages: list[int] | None = None) -> list[dict[s
     pages_out: list[dict[str, Any]] = []
     for idx in indices:
         page = doc[idx]
+        text_page = page.get_textpage(flags=fitz.TEXTFLAGS_BLOCKS)
+        layout = page.get_text("dict", textpage=text_page)
+        font_sizes = {
+            block["number"]: max(span["size"] for line in block["lines"] for span in line["spans"])
+            for block in layout["blocks"]
+            if any(line["spans"] for line in block.get("lines", []))
+        }
         pages_out.append({
             "page_number": idx + 1,
             "pdf_page_label": page.get_label() if has_page_labels else None,
             "text": page.get_text(),
-            "blocks": page.get_text("blocks"),
+            "blocks": page.get_text("blocks", textpage=text_page),
+            "font_sizes": font_sizes,
+            "page_size": [layout["width"], layout["height"]],
         })
     doc.close()
 
@@ -658,9 +667,25 @@ def run(
     )
     from .dspy_extract import build_source_blocks, select_candidate_regions
     # Use original PyMuPDF blocks before layout cleanup removes imprint text.
-    source_blocks = build_source_blocks([(p["page_number"], [b[4] for b in p["blocks"] if len(b) > 4 and isinstance(b[4], str)]) for p in source_pages])
+    evidence_pages = [
+        (page["page_number"], [block for block in page["blocks"]
+                               if len(block) > 4 and isinstance(block[4], str)])
+        for page in source_pages
+    ]
+    source_blocks = build_source_blocks([
+        (page_number, [block[4] for block in blocks])
+        for page_number, blocks in evidence_pages
+    ])
     for block in source_blocks:
         original_page = source_pages[block["physical_page_index"]]
+        _, page_blocks = evidence_pages[block["physical_page_index"]]
+        order = int(block["id"].split("_b", 1)[1]) - 1
+        original_block = page_blocks[order]
+        block["bbox"] = list(original_block[:4])
+        block["page_size"] = original_page["page_size"]
+        block["reading_order"] = order
+        if original_block[5] in original_page["font_sizes"]:
+            block["max_font_size"] = original_page["font_sizes"][original_block[5]]
         physical_index = original_page["page_number"] - 1
         block["physical_page_index"] = physical_index
         block["id"] = f"p{physical_index + 1}_{block['id'].split('_', 1)[1]}"

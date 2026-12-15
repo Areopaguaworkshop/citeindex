@@ -196,7 +196,7 @@ def _script_profile(text: str) -> str:
 
 class LocateBibliographicPages(dspy.Signature):
     """Jointly identify the supplied document's type and its bibliographic pages.
-    Read the original English or Chinese page blocks. Page numbers are physical
+    Read the original multilingual page blocks. Page numbers are physical
     PDF positions, not printed folios. Classify the supplied work, not works cited
     or reviewed. A whole edited volume is book; a separately supplied contribution
     is chapter. A journal book review is article-journal, not the reviewed book.
@@ -264,13 +264,39 @@ def _page_window_blocks(blocks, config, total_pages):
             and block["physical_page_index"] + 1 in window]
 
 
+def _python_locator_pages(rankings, judgement):
+    """Return high-confidence role/page pairs, or an explicit fallback reason."""
+    role_sets = {
+        "book": ("title_page", "imprint"),
+        "paper": ("article_header",),
+        "thesis": ("title_page",),
+    }
+    if judgement["confidence"] < 0.9:
+        return {}, "uncertain_document_type"
+    roles = role_sets.get(judgement["type"])
+    if not roles:
+        return {}, "document_type_requires_review"
+    thresholds = {"title_page": 9, "imprint": 6, "article_header": 7}
+    selected = {}
+    for role in roles:
+        ranked = rankings[role]
+        if not ranked or ranked[0]["score"] < thresholds[role]:
+            return {}, f"weak_{role}_evidence"
+        best, *others = ranked
+        if others and best["score"] - others[0]["score"] < 2:
+            return {}, f"competing_{role}_pages"
+        selected[role] = best["page"]
+    return selected, None
+
+
 def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     """Classify the document type and record which pages the locator chose.
 
-    The extraction window is taken from ``config.page_range`` by the caller;
-    ``audit["selected_pages"]`` is evidence for comparison, not a filter.
+    Hybrid selection expands the opening window with strong ranked evidence.
+    Only blocks supplied by the ingestion scope can enter the locator.
     """
     from ...utils import parse_page_range
+    from .frontmatter import rank_bibliographic_roles
 
     window = set(parse_page_range(config.page_range, total_pages))
     window = {p for p in window if 1 <= p <= total_pages}
@@ -283,6 +309,15 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     # imprints outside the printed-folio window (pages 5-6) are searchable.
     _, scan_ranked = _deterministic_scan(blocks)
     window |= {p for p in scan_ranked if 1 <= p <= total_pages}
+    rankings = rank_bibliographic_roles(blocks, total_pages)
+    excluded = set()
+    if getattr(config, "evidence_window", None) == "hybrid":
+        from .identifiers import analyze
+
+        for role in ("imprint", "article_header"):
+            window.update(row["page"] for row in rankings[role][:3] if row["score"] >= 20)
+        excluded = {p["page"] for p in _pages_from_blocks(blocks) if analyze(p["text"])["excluded"]}
+        window -= excluded
     candidates = [b for b in blocks if isinstance(b.get("physical_page_index"), int)
                   and b["physical_page_index"] + 1 in window]
     # Reserve space for every page so a verbose cover cannot crowd out the colophon.
@@ -298,8 +333,32 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     audit = {"search_pages": sorted(window), "selected_pages": [],
              "document_type": "unknown", "type_evidence": [],
              "status": "needs_review"}
+    audit["excluded_reference_pages"] = sorted(excluded)
+    audit["python_page_rankings"] = {role: ranked[:5] for role, ranked in rankings.items()}
     if not previews:
+        audit.update(locator_route="no_evidence", locator_calls=0)
         return [], audit
+    if getattr(config, "evidence_window", None) == "hybrid":
+        judgement = judge_document_type(candidates, page_count=total_pages,
+                                        override=config.doc_type_override)
+        audit["type_scores"] = judgement.get("type_scores", {})
+        available = {b["page"] for b in previews}
+        ranked_in_window = {
+            role: [item for item in items if item["page"] in available]
+            for role, items in rankings.items()
+        }
+        selected, reason = _python_locator_pages(ranked_in_window, judgement)
+        if selected:
+            pages = set(selected.values())
+            audit.update(
+                locator_route="python", locator_calls=0, status="selected",
+                document_type={"paper": "article-journal"}.get(judgement["type"], judgement["type"]),
+                type_evidence=judgement["evidence"],
+                selected_pages=[{"page": page, "role": role} for role, page in selected.items()],
+            )
+            return [b for b in candidates if b["physical_page_index"] + 1 in pages], audit
+        audit["fallback_reason"] = reason
+    audit.update(locator_route="llm", locator_calls=1)
     by_id = {b["id"]: b for b in previews}
 
     def supported(span):
@@ -310,10 +369,18 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
         return bool(block and isinstance(quote, str) and quote.strip()
                     and quote in block["text"])
 
-    with dspy.context(lm=lm):
-        result = dspy.Predict(LocateBibliographicPages)(
-            page_blocks=previews, type_hint=doc_type,
-            type_override=config.doc_type_override or "")
+    audit["locator_model"] = config.llm_model
+    try:
+        with dspy.context(lm=lm):
+            result = dspy.Predict(LocateBibliographicPages)(
+                page_blocks=previews, type_hint=doc_type,
+                type_override=config.doc_type_override or "")
+    except Exception:
+        if getattr(config, "evidence_window", None) != "hybrid":
+            raise
+        logger.warning("Bibliographic locator model failed", exc_info=True)
+        audit["status"] = "failed"
+        return [], audit
     for item in result.selected_pages:
         if supported(item) and item.get("page") == by_id[item["block_id"]]["page"]:
             audit["selected_pages"].append(item)
@@ -370,7 +437,56 @@ class ExtractDocumentMetadata(dspy.Signature):
     doc_type: str = dspy.InputField(desc="Heuristic hint, not authoritative classification.")
     missing_fields: list[str] = dspy.InputField()
     csl: dict[str, Any] = dspy.OutputField(desc="CSL metadata: typed name arrays, issued date-parts, other fields strings.")
-    field_evidence: dict[str, Any] = dspy.OutputField(desc="CSL field -> {block_id, quote} or list of exact spans when names/title cross blocks. No invented IDs or quotations.")
+    field_evidence: dict[str, Any] = dspy.OutputField(desc="CSL field -> {block_id, quote} or list of exact spans. For separate bylines give one exact quote per person in printed order, skipping affiliations. No invented IDs or quotations.")
+
+
+class ExtractBookMetadata(ExtractDocumentMetadata):
+    """Extract the volume's metadata together with exact quotations for every field.
+    Read the title page and imprint together. Separate the volume's title,
+    subtitle, series, volume number and edition. Preserve qualifying exam,
+    year and region prefixes across adjacent title lines. Never repeat the
+    end of the title as a subtitle. Use the actual author or
+    editor statement. Use the edition's publisher, year and ISBN. Prefer a printed edition date over CIP registration or reprinting dates. 主编 identifies an editor. A chapter
+    heading, a series heading and a catalog heading can all appear near the title.
+    Preserve original script and contributor order. Omit unprinted values.
+    """
+
+
+class ExtractJournalArticleMetadata(ExtractDocumentMetadata):
+    """Extract the article and its journal metadata together with exact quotations.
+    Distinguish the article title and byline from the journal title. Extract
+    DOI, volume, issue, printed pagination or article number, and the
+    publication date. Received and accepted dates describe submission history.
+    Cite the host article's DOI, including for reviews and editorials. Preserve
+    original script and contributor order. Omit unprinted values.
+    """
+
+
+class ExtractChapterMetadata(ExtractDocumentMetadata):
+    """Extract a contribution and its containing book with exact quotations.
+    Use the chapter opening for chapter title and authors. Use the book's
+    title, editors, imprint, year and ISBN for container metadata. Keep chapter
+    authors and volume editors distinct. Use the chapter's own DOI and printed
+    page range when present. Preserve original script. Omit unprinted values.
+    """
+
+
+class ExtractThesisMetadata(ExtractDocumentMetadata):
+    """Extract the thesis title, candidate, degree and institution with quotes.
+    Use the submission or degree page and the thesis date. Distinguish the
+    candidate from supervisors and committee members, the granting university
+    from repositories, and the degree year from deposit or digitization dates.
+    Use publisher for the printed granting institution and genre for the
+    printed degree or thesis designation. Omit unprinted values.
+    """
+
+
+_PDF_EXTRACTION_SIGNATURES = {
+    "book": ExtractBookMetadata,
+    "article-journal": ExtractJournalArticleMetadata,
+    "chapter": ExtractChapterMetadata,
+    "thesis": ExtractThesisMetadata,
+}
 
 
 class RefineMissingField(dspy.Signature):
@@ -1803,6 +1919,31 @@ def _refine_empty_fields(
     return calls
 
 
+def _edition_conflict(record, blocks):
+    issued = record.get("issued") or {}
+    dates = issued.get("date-parts") if isinstance(issued, dict) else None
+    if not dates or not dates[0]:
+        return None
+    year = str(dates[0][0])
+    for page in _pages_from_blocks(blocks):
+        text = re.sub(r"\s+", "", page["text"])
+        if not re.search(r"CIP数据核字[（(]" + re.escape(year) + r"[）)]", text, re.I):
+            continue
+        edition = re.search(r"(\d{4})年(?:\d{1,2}月)?第[一二三四五六七八九十\d]+版", text)
+        if edition and edition[1] != year:
+            return {"page": page["page"], "edition": edition[0], "catalogue_year": year}
+    return None
+
+
+def _duplicate_subtitle(record):
+    title, sub = record.get("title"), record.get("subtitle")
+    if not isinstance(title, str) or not isinstance(sub, str) or not sub.strip():
+        return False
+    title, sub = (" ".join(x.casefold().split()) for x in (title, sub))
+    return title == sub or (title.endswith(sub) and (
+        title[-len(sub)-1] in " :：—–-" or re.fullmatch(r"[一-鿿]{4,}", sub) is not None))
+
+
 def _run_dspy_extraction(
     source_text: str,
     doc_type: str,
@@ -1849,7 +1990,11 @@ def _run_dspy_extraction(
         # Phase 1 ships both behaviours behind --evidence-window so the two can
         # be measured against each other: "range" feeds every block in the
         # configured window, "locator" keeps the pages the locator chose.
-        window_blocks = _page_window_blocks(blocks, cfg, total_pages)
+        excluded = set(selection.get("excluded_reference_pages", []))
+        if excluded:
+            pre_blocks = [b for b in pre_blocks if not isinstance(b.get("physical_page_index"), int)
+                          or b["physical_page_index"] + 1 not in excluded]
+        window_blocks = _page_window_blocks(pre_blocks, cfg, total_pages)
         if getattr(cfg, "evidence_window", "locator") == "range" or not located_blocks:
             blocks = window_blocks
         else:
@@ -1913,7 +2058,16 @@ def _run_dspy_extraction(
     for csl_field, cand in seeded:
         field_confidences[csl_field] = cand["_confidence"]
         confidence_reasons[csl_field] = cand["_confidence_reason"]
-    profile = evaluation_fields({"type": doc_type_to_csl_type(doc_type)}, "digital_pdf")
+    csl_type = doc_type_to_csl_type(doc_type)
+    hybrid = getattr(cfg, "evidence_window", None) == "hybrid"
+    signature = ExtractDocumentMetadata
+    if hybrid and (cfg.doc_type_override or (selection or {}).get("status") == "selected"):
+        signature = _PDF_EXTRACTION_SIGNATURES.get(csl_type, signature)
+    if selection is not None and hybrid:
+        selection["extraction_signature"] = signature.__name__
+    profile = evaluation_fields({"type": csl_type}, "digital_pdf")
+    if signature is ExtractThesisMetadata:
+        profile.add("genre")
     profile |= {"publisher-place", "subtitle", "collection-title", "collection-number"}
     # A scanned title seeded from a lone heading with no printed subtitle
     # partner (使徒教父著作, PSALMS AND THE LIFE OF FAITH) must not gain an
@@ -1927,7 +2081,7 @@ def _run_dspy_extraction(
     try:
         if lm is None:
             lm = get_llm_model(cfg.llm_model, temperature=0.1)
-        predictor = dspy.Predict(ExtractDocumentMetadata)
+        predictor = dspy.Predict(signature)
         for attempt in range(2):
             selected, remaining = list(carry), 12000 - sum(len(block["text"]) for block in carry)
             page_allowance: dict[int, int] = {}
@@ -2012,8 +2166,35 @@ def _run_dspy_extraction(
     # CJK colophon fallback: Japanese 奥付, Korean 간기/판권 and Chinese 牌記/
     # 版權頁 carry the imprint that front matter often lacks. One focused pass
     # over the last three pages, only when a required field is still missing.
-    if predictor is not None and tail_pages \
-            and script in {"japanese", "korean", "chinese"}:
+    recovery_pages = tail_pages if script in {"japanese", "korean", "chinese"} else []
+    progressive = hybrid and total_pages is not None and csl_type in {"book", "chapter", "thesis"}
+    if progressive:
+        from .pdf_recovery import recover
+
+        def focused_predict(snippets, pages, fields):
+            with dspy.context(lm=lm):
+                return predictor(
+                    source_blocks=snippets, doc_type=doc_type,
+                    bibliographic_pages=[{"page": page, "role": "field recovery"} for page in pages],
+                    missing_fields=fields,
+                )
+
+        unused = {b["physical_page_index"] + 1 for b in pre_blocks
+                  if isinstance(b.get("physical_page_index"), int) and b["id"] not in used}
+        ranked_imprints = (selection or {}).get("python_page_rankings", {}).get("imprint", [])
+        fallback = [item["page"] for item in ranked_imprints] + recovery_pages
+        recovery = recover(
+            pre_blocks, accepted, evidence, field_confidences, confidence_reasons,
+            field_source, field_drops, zone_by_id, threshold,
+            focused_predict if predictor is not None else None,
+            [page for page in fallback if page in unused], _edition_conflict(accepted, pre_blocks),
+            used=used,
+        )
+        selection = dict(selection or {}, recovery=recovery, recovery_pages=recovery["recovery_pages"])
+        if recovery["calls"]:
+            selection["recovery_reason"] = "field_evidence"
+        recovery_pages = []
+    if predictor is not None and recovery_pages:
         missing_required = (
             any(field not in accepted for field in ("publisher", "issued"))
             or not ("author" in accepted or "editor" in accepted)
@@ -2021,13 +2202,13 @@ def _run_dspy_extraction(
         tail_blocks = [
             block for block in pre_blocks
             if isinstance(block.get("physical_page_index"), int)
-            and block["physical_page_index"] + 1 in tail_pages
+            and block["physical_page_index"] + 1 in recovery_pages
             and block.get("id") not in used
         ]
         if missing_required and tail_blocks:
             tail_selected: list[dict] = []
             remaining_chars = 6000
-            per_page = 6000 // max(len(tail_pages), 1)
+            per_page = 6000 // max(len(recovery_pages), 1)
             allowance: dict[int, int] = {}
             for block in tail_blocks:
                 index = block["physical_page_index"]
@@ -2044,8 +2225,8 @@ def _run_dspy_extraction(
                         tail_result = predictor(
                             source_blocks=tail_selected,
                             doc_type=doc_type,
-                            bibliographic_pages=[{"page": page, "role": "tail colophon"}
-                                                 for page in tail_pages],
+                            bibliographic_pages=[{"page": page, "role": "imprint or colophon"}
+                                                 for page in recovery_pages],
                             missing_fields=[field for field in sorted(profile) if field not in accepted],
                         )
                     values, citations = tail_result.csl, tail_result.field_evidence
@@ -2063,12 +2244,16 @@ def _run_dspy_extraction(
                                 confidence_for_evidence(field, supported, tail_selected, zone_by_id)
                             )
                     audit = dict(selection or {})
-                    audit["fallback_pages"] = tail_pages
-                    audit["fallback_reason"] = "cjk_missing_fields"
+                    if hybrid:
+                        audit["recovery_pages"] = sorted({b["physical_page_index"] + 1 for b in tail_selected})
+                        audit["recovery_reason"] = "missing_imprint_fields"
+                    else:
+                        audit["fallback_pages"] = recovery_pages
+                        audit["fallback_reason"] = "cjk_missing_fields"
                     selection = audit
-                    logger.info("CJK tail colophon pass added pages %s", tail_pages)
+                    logger.info("Bibliographic recovery pass added pages %s", recovery_pages)
                 except Exception:
-                    logger.warning("CJK tail colophon pass failed", exc_info=True)
+                    logger.warning("Bibliographic recovery pass failed", exc_info=True)
     # Phase 2 §3.7 audit: deterministic seeds win over LLM proposals by
     # confidence; disagreements are recorded, never silently dropped.
     # Phase 3 §Explicit arbitration: a deterministic seed wins a disagreement
@@ -2114,6 +2299,15 @@ def _run_dspy_extraction(
                 {field for field in profile if field not in accepted})
         except Exception:
             logger.warning("Targeted field refinement failed", exc_info=True)
+    conflict = _edition_conflict(accepted, pre_blocks)
+    if conflict:
+        accepted["_edition_conflict"] = conflict
+        field_confidences["issued"] = 0.0
+        confidence_reasons["issued"] = "catalogue_edition_conflict"
+    if _duplicate_subtitle(accepted):
+        for mapping in (accepted, evidence, field_source, field_confidences,
+                        confidence_reasons, field_drops):
+            mapping.pop("subtitle", None)
     if field_source:
         accepted["_field_source"] = field_source
     if accepted:

@@ -278,3 +278,24 @@ def test_repair_ocr_numerals():
     assert repair_ocr_numerals("Windows x86 Edition") == "Windows x86 Edition"
     assert repair_ocr_numerals("COVID-19 in 3rd wave") == "COVID-19 in 3rd wave"
     assert repair_ocr_numerals("") == ""
+
+def test_multilingual_role_ranker_keeps_title_and_imprint_candidates_distinct():
+    from citeindex.ingestion.pipelines.frontmatter import rank_bibliographic_roles
+
+    for imprint in ("Copyright", "Dépôt légal", "Impressum", "Издательство",
+                    "奥付", "圖書在版編目", "Typis"):
+        blocks = [
+            {"physical_page_index": 0, "text": "Cover"},
+            {"physical_page_index": 1, "text": "Title", "max_font_size": 24,
+             "bbox": [80, 100, 320, 130], "page_size": [400, 600]},
+            {"physical_page_index": 2, "text": "目錄"},
+            {"physical_page_index": 3, "text": "Chapter 1", "max_font_size": 11},
+            {"physical_page_index": 4, "text": "Abstract\n10.1234/article", "max_font_size": 11},
+            {"physical_page_index": 19, "text": imprint},
+        ]
+        ranks = rank_bibliographic_roles(blocks, 20)
+        assert ranks["title_page"][0]["page"] == 2
+        assert ranks["imprint"][0]["page"] == 20
+        assert ranks["contents"][0]["page"] == 3
+        assert ranks["chapter_opening"][0]["page"] == 4
+        assert ranks["article_header"][0]["page"] == 5

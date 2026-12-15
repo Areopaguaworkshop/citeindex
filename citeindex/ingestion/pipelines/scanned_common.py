@@ -173,7 +173,9 @@ def build_scanned_pipeline_result(
     from .dspy_extract import select_candidate_regions
     source_blocks = [
         {"id": f"ocr_{i}", "text": item["text"], "physical_page_index": item.get("page_idx"),
-         "role": item.get("type", "text")}
+         "role": item.get("type", "text"), "reading_order": i,
+         **{key: item[key] for key in ("bbox", "confidence", "heading_level", "line_id", "column_id")
+            if item.get(key) is not None}}
         for i, item in enumerate(content_list) if isinstance(item.get("text"), str) and item["text"].strip()
     ]
     labels = {

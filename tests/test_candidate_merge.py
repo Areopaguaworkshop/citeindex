@@ -207,7 +207,7 @@ def test_no_markers_behavior_unchanged(monkeypatch):
     result = dspy_extract._run_dspy_extraction(
         "", "book", source_blocks=blocks, total_pages=20)
     assert "_metadata_conflicts" not in result
-    assert {b["page"] for b in locate_seen} == {1, 2, 3, 4, 5, 6, 7, 18, 19, 20}
+    assert {b["page"] for b in locate_seen} == {1, 2, 3, 4, 5, 6, 18, 19, 20}
 
 
 def test_seed_conflict_recorded(monkeypatch):
@@ -407,7 +407,7 @@ def test_locator_window_adds_tail_for_front_window_only(monkeypatch):
     monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: predict)
 
     dspy_extract.locate_bibliographic_pages(blocks, 30, IngestionConfig(), None, "book")
-    assert {b["page"] for b in seen} == {1, 2, 3, 4, 5, 6, 7, 28, 29, 30}
+    assert {b["page"] for b in seen} == {1, 2, 3, 4, 5, 6, 28, 29, 30}
 
     seen.clear()
     dspy_extract.locate_bibliographic_pages(
@@ -448,7 +448,8 @@ def test_cjk_tail_pass_recovers_colophon_fields(monkeypatch):
     monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: sequence.pop(0))
 
     result = dspy_extract._run_dspy_extraction(
-        "", "book", source_blocks=blocks, total_pages=20)
+        "", "book", config=IngestionConfig(evidence_window="range"),
+        source_blocks=blocks, total_pages=20)
 
     assert calls == ["front", "front", "tail"]
     assert result["publisher"] == "中華書局"
@@ -511,3 +512,38 @@ def test_cjk_tail_seeding_reads_end_pages():
 
     assert accepted["author"] == [{"literal": "郭慶藩"}]
     assert evidence["author"]
+
+
+def test_hybrid_locator_routes_clear_and_ambiguous_sources(monkeypatch):
+    calls = []
+
+    def predict(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            document_type="book",
+            type_evidence=[{"block_id": "imprint", "quote": "ISBN"}],
+            selected_pages=[{"page": 2, "role": "imprint", "block_id": "imprint", "quote": "ISBN"}],
+        )
+
+    monkeypatch.setattr(dspy_extract.dspy, "Predict", lambda *args: predict)
+    config = IngestionConfig(evidence_window="hybrid")
+    blocks = [
+        {"id": "cover", "text": "A History of Books", "physical_page_index": 0,
+         "max_font_size": 24},
+        {"id": "imprint", "text": "ISBN 9780123456786\nPublished by Example Press\nCopyright",
+         "physical_page_index": 1, "max_font_size": 11},
+        {"id": "body", "text": "Body text", "physical_page_index": 2, "max_font_size": 11},
+    ]
+    selected, audit = dspy_extract.locate_bibliographic_pages(blocks, 3, config, None, "book")
+    assert not calls
+    assert audit["locator_route"] == "python"
+    assert audit["locator_calls"] == 0
+    assert [block["id"] for block in selected] == ["cover", "imprint"]
+
+    del blocks[0]["max_font_size"]
+    selected, audit = dspy_extract.locate_bibliographic_pages(blocks, 3, config, None, "book")
+    assert len(calls) == 1
+    assert audit["locator_route"] == "llm"
+    assert audit["locator_calls"] == 1
+    assert audit["fallback_reason"] == "weak_title_page_evidence"
+    assert [block["id"] for block in selected] == ["imprint"]

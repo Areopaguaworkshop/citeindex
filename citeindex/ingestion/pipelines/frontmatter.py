@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 MARKERS: tuple[tuple[re.Pattern[str], float], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), weight)
     for pattern, weight in [
+        (r"^(?:how to cite(?: this (?:chapter|article|book))?|recommended citation|"
+         r"suggested citation|pour citer|zitiervorschlag|для цитирования|"
+         r"modus citandi|引用方法|推荐引用格式|推薦引用格式)\s*[:：]?$", 10),
         (r"图书在版编目", 10),
         (r"CIP数据核字", 10),
         (r"版权所有|版權所有|侵权必究", 4),
@@ -56,6 +59,7 @@ MARKERS: tuple[tuple[re.Pattern[str], float], ...] = tuple(
         (r"Copyright", 6),
         (r"All rights reserved", 5),
         (r"First published|First edition", 5),
+        (r"^Published in print edition\b", 8),
         (r"Printed in", 4),
         (r"Library of Congress", 4),
         (r"Cataloguing-in-Publication|Cataloging-in-Publication", 5),
@@ -580,3 +584,107 @@ def load_pdf_pages(pdf_path) -> list[dict]:
         return [{"page": i + 1, "text": page.get_text()} for i, page in enumerate(doc)]
     finally:
         doc.close()
+
+_PAGE_ROLE_CUES = {
+    "imprint": re.compile(
+        r"出版[社發发]|圖書在版編目|奥付|発行所|発行者|"
+        r"\b(?:dépôt légal|achevé d’imprimer|impressum|verlagsort|"
+        r"издательство|подписано в печать|typis|impressum est|excudebat)\b", re.I
+    ),
+    "contents": re.compile(
+        r"^(?:table of contents|contents|table des matières|inhaltsverzeichnis|"
+        r"оглавление|содержание|目录|目錄|目次|index capitum)\s*$", re.I | re.M
+    ),
+    "article_header": re.compile(
+        r"^\s*(?:abstract|résumé|zusammenfassung|аннотация|摘要|要旨)\b|"
+        r"\b10\.\d{4,9}/\S+", re.I | re.M
+    ),
+    "chapter_opening": re.compile(
+        r"^\s*(?:chapter|chapitre|kapitel|глава|caput)\s+[\divxlc]+\b|"
+        r"^\s*第[一二三四五六七八九十\d]+章", re.I | re.M
+    ),
+}
+
+
+def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, list[dict]]:
+    """Rank available physical pages by role using heuristic scores and visible cues."""
+    from statistics import median
+    from unicodedata import normalize
+
+    pages: dict[int, list[dict]] = {}
+    for block in blocks:
+        index = block.get("physical_page_index")
+        if isinstance(index, int) and 0 <= index < total_pages and block.get("text", "").strip():
+            pages.setdefault(index + 1, []).append(block)
+    texts = {page: normalize("NFKC", "\n".join(b["text"] for b in items))
+             for page, items in pages.items()}
+    imprint = {row["page"]: row["score"] for row in scan_pages([
+        {"page": page, "text": value} for page, value in texts.items()
+    ])}
+    sizes = [b["max_font_size"] for items in pages.values() for b in items
+             if b.get("max_font_size")]
+    typical_size = median(sizes) if sizes else None
+    rankings: dict[str, list[dict]] = {role: [] for role in ("title_page", *_PAGE_ROLE_CUES)}
+    from .identifiers import analyze, role_points, zone_bonus
+
+    for page, items in pages.items():
+        value = texts[page]
+        info = analyze(value)
+        if info["excluded"]:
+            continue
+        imprint_points, article_points = role_points(info)
+        bonus = zone_bonus(page, total_pages)
+        cues = {role: regex.search(value) for role, regex in _PAGE_ROLE_CUES.items()}
+        prominent = typical_size is not None and any(
+            b.get("max_font_size", 0) >= 1.4 * typical_size and len(b["text"]) < 240
+            for b in items
+        )
+        sparse = len(value) <= 750
+        centered = any(
+            0 < box[2] - box[0] < 0.85 * width
+            and abs((box[0] + box[2]) / 2 - width / 2) < 0.12 * width
+            and box[1] < 0.65 * height
+            for b in items if len(box := b.get("bbox", [])) == 4
+            and len(size := b.get("page_size", [])) == 2
+            and (width := size[0]) > 0 and (height := size[1]) > 0
+        )
+        features = {
+            "title_page": {"early_page": 5 if page <= 6 else 2 if page <= 10 else 0,
+                           "sparse_text": 2 if sparse else 0,
+                           "prominent_text": 4 if prominent else 0,
+                           "centered_block": 2 if centered else 0,
+                           "contents_penalty": -9 if cues["contents"] else 0,
+                           "imprint_penalty": -6 if imprint[page] >= 6 or cues["imprint"] else 0},
+            "imprint": {"existing_markers": imprint[page],
+                        "multilingual_cue": 6 if cues["imprint"] else 0},
+            "contents": {"heading": 10 if cues["contents"] else 0},
+            "article_header": {"identifier_or_abstract": 7 if cues["article_header"] else 0},
+            "chapter_opening": {"heading": 8 if cues["chapter_opening"] else 0},
+        }
+        if imprint_points:
+            features["imprint"] = dict(imprint_points)
+            features["imprint"]["preferred_zone"] = bonus
+        elif info["invalid"].get("ISBN") or info["cited"].get("ISBN"):
+            features["imprint"] = {}
+        if article_points:
+            features["article_header"] = dict(article_points)
+            features["article_header"]["preferred_zone"] = bonus
+        elif info["cited"] or info["invalid"]:
+            features["article_header"] = {}
+        if features["imprint"] and bonus and cues["imprint"]:
+            features["imprint"]["preferred_zone"] = bonus
+        if features["article_header"] and bonus and cues["article_header"]:
+            features["article_header"]["preferred_zone"] = bonus
+        if features["imprint"] and bonus and len(set(imprint_points) - {"isbn_publisher"}) >= 2:
+            features["imprint"]["same_page_combo"] = 10
+        if features["article_header"] and bonus and len(article_points) >= 2:
+            features["article_header"]["same_page_combo"] = 10
+        if not (page <= 10 or prominent):
+            features["title_page"] = {}
+        for role, scores in features.items():
+            score = sum(scores.values())
+            if score > 0:
+                rankings[role].append({"page": page, "score": score,
+                                       "features": {key: value for key, value in scores.items() if value}})
+    return {role: sorted(rows, key=lambda row: (-row["score"], row["page"]))
+            for role, rows in rankings.items()}

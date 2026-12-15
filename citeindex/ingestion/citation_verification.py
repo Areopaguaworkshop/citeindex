@@ -181,6 +181,49 @@ def _adjacent_blocks(left_id: Any, right_id: Any, blocks: list[dict]) -> bool:
         return False
 
 
+_PDF_ROLE_LABELS = {
+    "editor": re.compile(
+        r"^(?:edited by\b|editors?\s*[:：]|sous la direction de\b|herausgegeben von\b|"
+        r"под редакцией\b|主[编編](?=\s*[一-鿿]{2,4}\s*$)|(?:編者|编者|主編|主编|編輯)\s*[:：]|(?:edidit|recensuit|curavit)\b)", re.I
+    ),
+    "translator": re.compile(
+        r"^(?:translated by\b|translators?\s*[:：]|traduit par\b|übersetzt von\b|"
+        r"перевод\s*[:：]|(?:譯者|译者|翻譯|翻译)\s*[:：]|(?:vertit|transtulit)\b)", re.I
+    ),
+    "author": re.compile(r"^(?:authors?|auteurs?|autoren?|автор|著者|作者)\s*[:：]", re.I),
+}
+
+_NON_TITLE_LABEL = re.compile(
+    r"^(?:series|collection|schriftenreihe|серия|叢書|丛书|シリーズ|"
+    r"edition|édition|auflage|издание|版次|巻次|卷次|isbn|issn|doi)\s*[:：]", re.I
+)
+
+
+def _pdf_role_conflicts(field: str, block: dict, start: int) -> bool:
+    """Reject a PDF span attached to an explicit label for a different field."""
+    if "physical_page_index" not in block or block.get("snapshot_artifact"):
+        return False
+    if field not in {"title", "subtitle", *_PDF_ROLE_LABELS}:
+        return False
+    text = block["text"]
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", start)
+    line = text[line_start:line_end if line_end >= 0 else len(text)].strip()
+    previous = text[:line_start].splitlines()
+    # An isolated label can govern the next line, but a prior credit with its
+    # own named contributor cannot govern the quoted line.
+    governing_lines = [line]
+    if previous:
+        label = previous[-1].strip()
+        if label.endswith((":", "：")):
+            governing_lines.append(label)
+    roles = {role for role, pattern in _PDF_ROLE_LABELS.items()
+             if any(pattern.search(item) for item in governing_lines)}
+    if field in {"title", "subtitle"}:
+        return bool(roles) or any(_NON_TITLE_LABEL.search(item) for item in governing_lines)
+    return bool(roles and field not in roles)
+
+
 def _resolve_span(field: str, span: Any, blocks: list[dict]) -> tuple[dict | None, str | None]:
     """Resolve one span to a locator, or return ``(None, drop_reason)``."""
     if not isinstance(span, dict):
@@ -194,6 +237,8 @@ def _resolve_span(field: str, span: Any, blocks: list[dict]) -> tuple[dict | Non
     start = _quote_in_block(quote, block["text"])
     if start is None:
         return None, "quote_mismatch"
+    if _pdf_role_conflicts(field, block, start):
+        return None, "wrong_role"
     if field in NAME_FIELDS and block.get("metadata_key") in {"uploader", "channel", "platform"}:
         return None, "wrong_role"
     if field == "publisher" and block.get("metadata_key") == "platform":
@@ -254,6 +299,28 @@ def _resolve_joined_span(field: str, quote: str, span: dict, blocks: list[dict])
     return None, "quote_mismatch"
 
 
+def _separate_bylines(value, resolved, blocks):
+    """Verify one PDF span per person, preserving the original quote and offsets."""
+    if not isinstance(value, list) or len(value) != len(resolved) or len(value) < 2:
+        return False
+    positions = {b["id"]: i for i, b in enumerate(blocks) if "id" in b}
+    page = resolved[0]["locator"].get("physical_page_index")
+    if page is None:
+        return False
+    previous = -1
+    for person, span in zip(value, resolved, strict=True):
+        index = positions[span["block_id"]]
+        if index <= previous or span["locator"].get("physical_page_index") != page:
+            return False
+        previous = index
+        # TeX PDFs often place a spacing acute before the vowel.
+        quote = re.sub(r"´([aeiouyAEIOUY])", lambda m: m[1] + "\u0301", span["quote"])
+        names = _value_strings(person)
+        if not names or _plain(names[0]) != _plain(unicodedata.normalize("NFC", quote)):
+            return False
+    return True
+
+
 def evaluate_block_evidence(field: str, value: Any, evidence: Any, blocks: list[dict]) -> tuple[dict | None, str | None]:
     """Resolve source spans, returning ``(evidence, drop_reason)``.
 
@@ -300,6 +367,9 @@ def evaluate_block_evidence(field: str, value: Any, evidence: Any, blocks: list[
             if item is None:
                 return None, reason
             resolved.append(item)
+        if field in NAME_FIELDS and _separate_bylines(value, resolved, blocks):
+            return {"spans": resolved, "quote": " ".join(s["quote"] for s in resolved),
+                    "locator": resolved[0]["locator"]}, None
         for left, right in zip(resolved, resolved[1:], strict=False):
             if not _same_span_page(left, right) or not _adjacent_blocks(
                     left["block_id"], right["block_id"], blocks):

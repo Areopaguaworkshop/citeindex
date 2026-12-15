@@ -217,13 +217,13 @@ def run_attempt(row: dict, *, attempt: int, attempt_dir: Path, page_range: str, 
         stdout_path, stderr_path = attempt_dir / "stdout.json", attempt_dir / "stderr.log"
         if command_factory is None:
             command = build_command(row, attempt_dir, page_range=page_range, cli_extra=cli_extra)
+        else:
+            command = command_factory(row, attempt_dir)
         if pages and env is None:
             # The CLI has no page cap of its own; the OCR backend honours this
             # switch, and -p already limits the metadata window to the same range.
             env = os.environ.copy()
             env["CITEINDEX_BENCHMARK_SCAN_PAGES"] = pages
-        else:
-            command = command_factory(row, attempt_dir)
         returncode, error = run_source(command, timeout, stdout_path, stderr_path, env)
         timed_out = error is not None
         if error is None and returncode == 0:

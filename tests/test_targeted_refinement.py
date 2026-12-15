@@ -9,6 +9,7 @@ leaves the process.
 from contextlib import nullcontext
 from types import SimpleNamespace
 
+from citeindex.ingestion.models import IngestionConfig
 from citeindex.ingestion.pipelines import dspy_extract, refinement
 
 TITLE = "The Book of Evidence"
@@ -305,7 +306,8 @@ def _run_pipeline(monkeypatch, blocks, main_csl, main_evidence, targeted_answers
     monkeypatch.setattr(dspy_extract.dspy, "Predict", make_predict)
     monkeypatch.setattr(dspy_extract.dspy, "context", lambda **kwargs: nullcontext())
     result = dspy_extract._run_dspy_extraction(
-        "", "book", source_blocks=blocks, total_pages=total_pages)
+        "", "book", config=IngestionConfig(evidence_window="range"),
+        source_blocks=blocks, total_pages=total_pages)
     return result, targeted
 
 

@@ -190,6 +190,11 @@ def _classify_single_page(
     """
     # Step 1: Extract text and compute quality metrics
     raw_text = page.get_text("text").strip()
+    # Dot leaders on contents pages can dominate the character count.
+    # Remove only leaders ending in a page number for quality scoring.
+    cleaned = re.sub(r"[.．…·]{5,}(?=[ \t]*\d+[ \t]*$)", " ", raw_text, flags=re.M)
+    if sum(c.isalpha() for c in cleaned) >= 20:
+        raw_text = cleaned
     text_length = len(raw_text)
     alnum_ratio = _alphanum_ratio(raw_text) if raw_text else 0.0
     space_ratio = _space_ratio(raw_text) if raw_text else 1.0
