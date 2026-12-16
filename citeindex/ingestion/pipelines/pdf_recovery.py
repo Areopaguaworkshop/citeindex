@@ -6,8 +6,8 @@ from time import monotonic
 from ..citation_verification import evaluate_block_evidence
 from ..registry_fill import canonical_isbn
 from .confidence import confidence_for_evidence
-from .zones import evidence_zone
 from .identifiers import analyze, role_points
+from .zones import evidence_zone, has_zone_candidate
 
 _MARKERS = {
     "ISBN": r"\bISBN(?:-1[03])?\b|ISBN(?=\d)",
@@ -123,7 +123,13 @@ def recover(blocks, accepted, evidence, confidences, reasons, sources, drops, zo
         supported, reason = evaluate_block_evidence(field, value, citation, candidates)
         if field == "ISBN" and not canonical_isbn(str(value)):
             reason = "invalid_checksum"
-        if reason or not supported or (field in ("publisher", "title") and evidence_zone(supported, zones)):
+        if (field in ("publisher", "title") and evidence_zone(supported, zones)
+                and has_zone_candidate(field, zones)):
+            if field not in accepted:
+                drops[field] = {"reason": "wrong_role", "quote": supported["quote"]}
+            audit["rejected"].append(dict(field=field, reason="wrong_zone", value=value))
+            return
+        if reason or not supported:
             audit["rejected"].append(dict(field=field, reason=reason or "wrong_zone", value=value))
             return
         old = accepted.get(field)

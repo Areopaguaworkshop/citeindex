@@ -3,7 +3,9 @@ import pymupdf
 from citeindex.ingestion.citation_verification import evaluate_block_evidence
 from citeindex.ingestion.pdf_classifier import classify_pdf
 from citeindex.ingestion.pipelines.dspy_extract import (
-    _deterministic_scan, _duplicate_subtitle, _edition_conflict,
+    _deterministic_scan,
+    _duplicate_subtitle,
+    _edition_conflict,
 )
 
 
@@ -54,8 +56,9 @@ def test_edition_and_role():
 
 
 def test_recover_printed_imprint_and_biography():
-    from citeindex.ingestion.pipelines.pdf_recovery import recover
     from types import SimpleNamespace
+
+    from citeindex.ingestion.pipelines.pdf_recovery import recover
 
     blocks = [
         dict(id="toc", physical_page_index=2, text="About the Author ............... 1"),
@@ -98,8 +101,9 @@ def test_edition_supersedes_cip_and_publisher_conflict_is_reviewed():
 
 
 def test_isbn_alone_triggers_recovery_and_invalid_checksum_is_rejected():
-    from citeindex.ingestion.pipelines.pdf_recovery import recover
     from types import SimpleNamespace
+
+    from citeindex.ingestion.pipelines.pdf_recovery import recover
 
     record = dict(title="Book", publisher="Press", issued={"date-parts": [[2011]]},
                   author=[{"literal": "Jane Doe"}])
@@ -125,3 +129,45 @@ def test_references_cannot_supply_host_imprint():
     audit = recover(blocks, record, {}, {}, {}, {}, {}, {}, .8, None, [11], None)
     assert not record and audit["excluded_pages"] == [11]
     assert audit["candidate_pages"] == []
+
+
+def test_pdf_byline_separator_recovery():
+    from citeindex.ingestion.pipelines.dspy_extract import _pdf_byline_evidence
+
+    names = [{"given": "Ada", "family": "Lee"}, {"literal": "John Wu"}]
+    citation = {"block_id": "b", "quote": "Ada Lee John Wu"}
+    selection = {"selected_pages": [{"page": 2, "role": "title_page"}]}
+
+    def recover(text, source=citation, route=selection, suffix=""):
+        blocks = [{"id": "b", "physical_page_index": 1, "text": text}]
+        return _pdf_byline_evidence(names, source, blocks, route, [{**blocks[0], "text": text + suffix}])
+
+    for text in ["Ada Lee and John Wu", "Ada Lee, John Wu", "Ada Lee、John Wu"]:
+        assert recover(text)["quote"] == text
+    for text in ["Edited by Ada Lee and John Wu", "John Wu and Ada Lee",
+                 "Ada Lee, Jane Doe and John Wu", "Ada Lee and John Wu (eds.)"]:
+        assert recover(text) is None
+    text = "Ada Lee and John Wu"
+    assert recover(text + "\nPolytechnic of Bari")["quote"] == text
+    assert recover(text + "\nJane Doe") is None
+    assert recover(text + " Polytechnic of Bari") is None
+    spans = [{"block_id": "b", "quote": part} for part in ("Ada Lee", "John Wu")]
+    assert recover(text, {"spans": spans})["quote"] == text
+    assert recover(text, spans[::-1]) is None
+    assert recover(text, [spans[0], {**spans[1], "block_id": "other"}]) is None
+    assert recover(text, suffix=" and Jane Doe") is None
+    assert recover(text, {**citation, "block_id": "other"}) is None
+    assert recover(text, {**citation, "quote": "Ada Lee"}) is None
+    assert recover(text, route={**selection, "excluded_reference_pages": [2]}) is None
+    assert recover(text, route={"selected_pages": [{"page": 2, "role": "imprint"}]}) is None
+
+
+def test_pdf_byline_locator_roles():
+    from citeindex.ingestion.pipelines.dspy_extract import _is_byline_page
+
+    for role in ("title", "title_page", "article_header", "Chapter-opening", "chapter opening/title",
+                 "title and chapter opening", "chapter opening title and authorship"):
+        assert _is_byline_page(role)
+    for role in ("chapter running header with DOI", "article running header", "references",
+                 "title in references", "book imprint", "chapter opening bibliography", ""):
+        assert not _is_byline_page(role)

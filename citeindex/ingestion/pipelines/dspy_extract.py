@@ -979,6 +979,81 @@ def extract_metadata_with_dspy_fallback(
     return csl
 
 
+def _is_byline_page(role: str) -> bool:
+    """Recognize locator labels for opening pages without matching running headers."""
+    label = re.sub(r"[-_/\s]+", " ", str(role).casefold()).strip()
+    return bool(re.fullmatch(
+        r"(?:title(?: page)?|article header|(?:title and )?chapter opening(?: title)?)"
+        r"(?: and (?:authors|authorship))?", label
+    ))
+
+
+def _pdf_byline_evidence(names, citation, blocks, selection, originals):
+    """Recover omitted separators only in a complete, cited PDF byline."""
+    from ..citation_verification import evaluate_block_evidence
+
+    if not isinstance(names, list) or not 2 <= len(names) <= 8 or not selection:
+        return None
+    if isinstance(citation, dict) and "spans" in citation:
+        citation = citation["spans"]
+    if isinstance(citation, list):
+        if not citation or len(citation) > len(names) or not all(
+            isinstance(span, dict) and isinstance(span.get("quote"), str)
+            and span["quote"].strip() and span.get("block_id") == citation[0].get("block_id")
+            for span in citation
+        ):
+            return None
+        citation = {"block_id": citation[0].get("block_id"), "quote": _evidence_quote(citation)}
+    if not isinstance(citation, dict) or not citation.get("block_id"):
+        return None
+    block = next((b for b in blocks if b.get("id") == citation["block_id"]), None)
+    if not block or block.get("snapshot_artifact") or block.get("role") in {"reference", "references"}:
+        return None
+    original = next((b for b in originals if b.get("id") == block["id"]), None)
+    if not original or original["text"] != block["text"]:
+        return None
+    index = block.get("physical_page_index")
+    if not isinstance(index, int) or index + 1 in selection.get("excluded_reference_pages", []):
+        return None
+    if not any(p.get("page") == index + 1 and _is_byline_page(p.get("role", ""))
+               for p in selection.get("selected_pages", [])):
+        return None
+    parts = []
+    for name in names:
+        if not isinstance(name, dict):
+            return None
+        if set(name) == {"literal"}:
+            part = name["literal"]
+        elif set(name) == {"given", "family"} and all(isinstance(v, str) and v.strip() for v in name.values()):
+            part = name["given"] + " " + name["family"]
+        else:
+            return None
+        if not isinstance(part, str) or not part.strip():
+            return None
+        parts.append(" ".join(part.split()))
+    quote = citation.get("quote")
+    if not isinstance(quote, str) or " ".join(quote.split()) != " ".join(parts):
+        return None
+    # Do not search other blocks or allow extra names, affiliations or role labels.
+    separator = r"(?:\s+and\s+|\s*[,，、]\s*(?:and\s+)?|\s*&\s*|\s+-\s+|\s+)"
+    text = block["text"].strip()
+    pattern = separator.join(map(re.escape, parts))
+    if not re.fullmatch(pattern, " ".join(text.split())):
+        # A PDF text block can contain both the byline and the affiliation.
+        # Require a line boundary and an explicit institution label.
+        affiliation = re.search(
+            r"\n[ \t]*(?:University of|Polytechnic of|Department of|Institute of)\b",
+            text,
+        )
+        if not affiliation:
+            return None
+        text = text[:affiliation.start()].rstrip()
+        if not re.fullmatch(pattern, " ".join(text.split())):
+            return None
+    exact = {"block_id": block["id"], "quote": text}
+    return evaluate_block_evidence("author", names, exact, blocks)[0]
+
+
 def _evidence_quote(evidence: Any) -> str | None:
     """Quote(s) submitted for a rejected field, for the ``_field_drops`` audit."""
     spans = evidence.get("spans") if isinstance(evidence, dict) and "spans" in evidence else evidence
@@ -2028,7 +2103,7 @@ def _run_dspy_extraction(
     # itself is unchanged (Phase 1 owns the window). Built before the locator's
     # type is accepted so its evidence can be scored too.
     zone_by_id = {block["id"]: block["zone"]
-                  for block in label_zones(blocks, page_count=total_pages)}
+                  for block in label_zones(pre_blocks, page_count=total_pages)}
     if located and selection.get("document_type") != "unknown":
         accepted["type"] = selection["document_type"]
         evidence["type"] = validate_block_evidence(
@@ -2130,6 +2205,16 @@ def _run_dspy_extraction(
                     continue
                 supported, reason = evaluate_block_evidence(
                     field, values[field], citations.get(field), selected)
+                # Diagnose a rejected citation outside the prompt without accepting it.
+                if (reason == "not_found" and field in {"title", "publisher"}
+                        and has_zone_candidate(field, zone_by_id)):
+                    rejected, _ = evaluate_block_evidence(
+                        field, values[field], citations.get(field), pre_blocks)
+                    if evidence_zone(rejected, zone_by_id):
+                        reason = "wrong_role"
+                if field == "author" and reason == "quote_mismatch":
+                    supported = _pdf_byline_evidence(
+                        values[field], citations.get(field), selected, selection, pre_blocks)
                 if supported:
                     # Phase 3: a running head or contents line may not supply
                     # a title or publisher while another zone could.
@@ -2152,6 +2237,20 @@ def _run_dspy_extraction(
                     # the quote the model offered.
                     field_drops[field] = {"reason": reason or "quote_mismatch",
                                           "quote": _evidence_quote(citations.get(field))}
+                    if field == "author" and selection is not None:
+                        citation = citations.get(field)
+                        spans = citation.get("spans", citation) if isinstance(citation, dict) else citation
+                        spans = spans if isinstance(spans, list) else [spans]
+                        block_ids = [
+                            span.get("block_id") for span in spans[:8] if isinstance(span, dict)
+                        ]
+                        selection.setdefault("author_rejections", []).append({
+                            "value": values[field], "citation": citation, "reason": reason,
+                            "cited_prompt_blocks": [
+                                {"id": block["id"], "text": block["text"]}
+                                for block in selected if block["id"] in block_ids
+                            ],
+                        })
                     logger.warning("Rejected host field %s (%s doc_type=%s): %s",
                                    field, len(selected), doc_type,
                                    _rejection_reason(field, values[field], citations.get(field)))
