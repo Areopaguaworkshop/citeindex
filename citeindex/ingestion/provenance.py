@@ -379,6 +379,17 @@ def load_record_aliases(corpus_root: str) -> dict[str, Any]:
     return data
 
 
+def _same_record_source(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    if left.get("page_scope") != right.get("page_scope"):
+        return False
+    record_id = left.get("record_id")
+    source_sha256 = left.get("source_sha256")
+    return bool(
+        (record_id and record_id == right.get("record_id"))
+        or (source_sha256 and source_sha256 == right.get("source_sha256"))
+    )
+
+
 def update_record_aliases(
     corpus_root: str,
     csl: Mapping[str, Any],
@@ -407,42 +418,21 @@ def update_record_aliases(
         "type": csl.get("type"),
     }
     page_scope = record_info["page_scope"]
-
-    entry_key: str | None = None
-    existing = records.get(slug)
-    if isinstance(existing, Mapping):
-        current = existing.get("current")
-        if (current.get("page_scope") if isinstance(current, Mapping) else None) == page_scope:
-            entry_key = slug
-    if entry_key is None:
-        for key, candidate in records.items():
-            if not isinstance(candidate, Mapping):
-                continue
-            versions = candidate.get("versions") or []
-            if not isinstance(versions, list):
-                continue
-            for version in versions:
-                if not isinstance(version, Mapping):
-                    continue
-                if record_info["record_id"] and version.get("record_id") == record_info["record_id"]:
-                    entry_key = key
-                    break
-                if (
-                    record_info["source_sha256"]
-                    and version.get("source_sha256") == record_info["source_sha256"]
-                    and version.get("page_scope") == page_scope
-                ):
-                    entry_key = key
-                    break
-            if entry_key:
-                break
+    entry_key = next(
+        (
+            key for key, candidate in records.items()
+            if isinstance(candidate, Mapping)
+            and isinstance(candidate.get("current"), Mapping)
+            and _same_record_source(record_info, candidate["current"])
+        ),
+        None,
+    )
 
     previous: dict[str, Any] = {}
     if entry_key is None:
         entry_key = slug
         if entry_key in records:
-            # Same work slug but a different scoped page window: keep a
-            # separate record entry instead of merging unrelated excerpts.
+            # Keep unrelated sources and distinct page windows in separate entries.
             scope_token = "".join(
                 char if char.isalnum() or char in "._-" else "_"
                 for char in str(page_scope or "full")
@@ -479,7 +469,7 @@ def update_record_aliases(
     replaced = False
     for index, version in enumerate(versions):
         if isinstance(version, Mapping) and (
-            version.get("record_id") == record_info["record_id"]
+            (record_info["record_id"] is not None and version.get("record_id") == record_info["record_id"])
             or (
                 record_info["record_id"] is None
                 and version.get("folder") == record_info["folder"]
@@ -508,7 +498,7 @@ def update_record_aliases(
         if str(alias_target.get("record_id") or "") in previous_ids or str(alias_target.get("folder") or "") in previous_ids or str(alias_target.get("public_id") or "") in previous_ids:
             aliases[alias_key] = dict(target)
     for version in versions:
-        if not isinstance(version, Mapping):
+        if not isinstance(version, Mapping) or not _same_record_source(version, record_info):
             continue
         if version.get("record_id") == record_info["record_id"] and version.get("folder") == record_info["folder"]:
             continue
@@ -534,6 +524,29 @@ def resolve_record_alias(corpus_root: str, identifier: str) -> dict[str, Any] | 
         current = entry.get("current")
         if isinstance(current, Mapping):
             return dict(current)
+    historical = None
+    for entry in records.values():
+        if not isinstance(entry, Mapping):
+            continue
+        current = entry.get("current")
+        if not isinstance(current, Mapping):
+            continue
+        if current.get("public_id") == identifier:
+            return dict(current)
+        versions = entry.get("versions")
+        if not isinstance(versions, list):
+            continue
+        for version in versions:
+            if isinstance(version, Mapping) and identifier in (
+                version.get("record_id"), version.get("folder"), version.get("public_id"),
+            ):
+                if _same_record_source(version, current):
+                    return dict(current)
+                # Older alias maps could group different sources by slug.
+                # Prefer the original record over an unrelated redirect.
+                historical = dict(version)
+    if historical is not None:
+        return historical
     target = aliases.get(identifier)
     if isinstance(target, Mapping):
         return dict(target)

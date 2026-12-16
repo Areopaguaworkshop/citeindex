@@ -294,3 +294,11 @@ def test_evidence_lookup_survives_values_that_normalise_to_empty():
     assert citation_verification._find_evidence(
         "2012", [{"quote": "２０１２年３月第　一　版"}]
     ) is not None
+
+
+def test_roman_year_does_not_verify_month_or_day():
+    quote = [{"quote": "PARISIIS MDCCCCXLIX"}]
+
+    assert citation_verification._find_evidence({"date-parts": [[1949]]}, quote) == quote[0]
+    assert citation_verification._find_evidence({"date-parts": [[1949, 6]]}, quote) is None
+    assert citation_verification._find_evidence({"date-parts": [[1949, 6, 1]]}, quote) is None
