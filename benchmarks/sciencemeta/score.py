@@ -109,6 +109,7 @@ def _strip_punctuation(text: str) -> str:
 
 _NAME_PARTS = ("family", "given", "literal", "non-dropping-particle", "dropping-particle", "suffix")
 _NAME_SPLIT = re.compile(r"[\s,.\-]+")
+_CJK_NAME_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 
 
 def _fold_name_text(value: object) -> str:
@@ -120,7 +121,19 @@ def _fold_name_text(value: object) -> str:
 def _name_tokens(name: object) -> frozenset[str]:
     """Canonical token set for one CSL name (literal, or its component parts)."""
     if isinstance(name, dict):
-        text = " ".join(_fold_name_text(name.get(part)) for part in _NAME_PARTS)
+        literal = _fold_name_text(name.get("literal"))
+        family = _fold_name_text(name.get("family"))
+        given = _fold_name_text(name.get("given"))
+        if literal:
+            text = literal
+        elif _CJK_NAME_RE.search(family + given):
+            rest = [
+                _fold_name_text(name.get(part))
+                for part in ("non-dropping-particle", "dropping-particle", "suffix")
+            ]
+            text = " ".join(part for part in (family + given, *rest) if part)
+        else:
+            text = " ".join(_fold_name_text(name.get(part)) for part in _NAME_PARTS)
     else:
         text = _fold_name_text(name)
     return frozenset(token for token in _NAME_SPLIT.split(text) if token)

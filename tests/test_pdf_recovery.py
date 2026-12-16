@@ -162,6 +162,25 @@ def test_pdf_byline_separator_recovery():
     assert recover(text, route={"selected_pages": [{"page": 2, "role": "imprint"}]}) is None
 
 
+def test_cjk_structured_byline_and_split_spans():
+    from citeindex.ingestion.pipelines.dspy_extract import _pdf_byline_evidence
+
+    blocks = [{"id": "b", "physical_page_index": 1, "text": "于永玉\u3000吴亚铃"}]
+    names = [{"family": "于", "given": "永玉"}, {"family": "吴", "given": "亚铃"}]
+    single, reason = evaluate_block_evidence(
+        "author", names, {"block_id": "b", "quote": "于永玉\u3000吴亚铃"}, blocks)
+    assert reason is None and single["quote"] == "于永玉\u3000吴亚铃"
+
+    spans = [{"block_id": "b", "quote": "于永玉"}, {"block_id": "b", "quote": "吴亚铃"}]
+    split, reason = evaluate_block_evidence("author", names, spans, blocks)
+    assert reason is None and split["quote"] == "于永玉 吴亚铃"
+    assert evaluate_block_evidence("author", names, spans[::-1], blocks)[0] is None
+
+    route = {"selected_pages": [{"page": 2, "role": "title_page"}]}
+    recovered = _pdf_byline_evidence(names, spans, blocks, route, blocks)
+    assert recovered and recovered["quote"] == "于永玉\u3000吴亚铃"
+
+
 def test_pdf_byline_locator_roles():
     from citeindex.ingestion.pipelines.dspy_extract import _is_byline_page
 

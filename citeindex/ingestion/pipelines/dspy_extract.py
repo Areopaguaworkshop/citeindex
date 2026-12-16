@@ -990,7 +990,7 @@ def _is_byline_page(role: str) -> bool:
 
 def _pdf_byline_evidence(names, citation, blocks, selection, originals):
     """Recover omitted separators only in a complete, cited PDF byline."""
-    from ..citation_verification import evaluate_block_evidence
+    from ..citation_verification import _value_strings, evaluate_block_evidence
 
     if not isinstance(names, list) or not 2 <= len(names) <= 8 or not selection:
         return None
@@ -1025,7 +1025,7 @@ def _pdf_byline_evidence(names, citation, blocks, selection, originals):
         if set(name) == {"literal"}:
             part = name["literal"]
         elif set(name) == {"given", "family"} and all(isinstance(v, str) and v.strip() for v in name.values()):
-            part = name["given"] + " " + name["family"]
+            part = _value_strings(name)[0]
         else:
             return None
         if not isinstance(part, str) or not part.strip():
@@ -1933,6 +1933,7 @@ def _refine_empty_fields(
     blocks: list[dict[str, Any]],
     zone_by_id: dict[str, str],
     evaluated: set[str],
+    selection: dict[str, Any] | None = None,
 ) -> int:
     """Re-ask only the evaluated fields the main pass left empty.
 
@@ -1990,6 +1991,14 @@ def _refine_empty_fields(
             continue
         drop = field_drops.setdefault(field, {"reason": reason or "quote_mismatch"})
         drop["targeted"] = "rejected"
+        if field == "author" and selection is not None:
+            selection.setdefault("author_rejections", []).append({
+                "stage": "targeted", "value": value, "citation": span,
+                "reason": reason or "quote_mismatch",
+                "cited_prompt_blocks": [
+                    {"id": block["id"], "text": block["text"]} for block in excerpts
+                ],
+            })
         logger.warning("Targeted refinement rejected %s: %s", field, reason or "quote_mismatch")
     return calls
 
@@ -2395,7 +2404,7 @@ def _run_dspy_extraction(
             _refine_empty_fields(
                 lm, accepted, evidence, field_drops, field_confidences,
                 confidence_reasons, field_source, blocks, zone_by_id,
-                {field for field in profile if field not in accepted})
+                {field for field in profile if field not in accepted}, selection=selection)
         except Exception:
             logger.warning("Targeted field refinement failed", exc_info=True)
     conflict = _edition_conflict(accepted, pre_blocks)

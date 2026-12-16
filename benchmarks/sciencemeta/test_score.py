@@ -90,6 +90,14 @@ def test_literal_equals_family_given_split():
     assert field_correct(row, split, "author", "soft") is True
 
 
+def test_cjk_literal_equals_family_given_split():
+    row = gold_row({"type": "book", "author": [{"literal": "于永玉"}, {"literal": "吴亚铃"}]})
+    split = prediction({"author": [{"family": "于", "given": "永玉"},
+                                   {"family": "吴", "given": "亚铃"}]})
+    assert field_correct(row, split, "author", "strict") is True
+    assert field_correct(row, split, "author", "soft") is True
+
+
 def test_name_folding_ignores_case_and_diacritics():
     row = gold_row({"type": "book", "author": [{"literal": "JAY ABRAMSON"}]})
     lowercase = prediction({"author": [{"family": "Abramson", "given": "Jay"}]})

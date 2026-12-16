@@ -21,6 +21,9 @@ _RECONCILABLE_FIELDS = (
 )
 _LOCATOR_KEYS = ("node_id", "char_start", "char_end", "bbox")
 
+# Name scripts that print family-before-given; CSL stores family/given separately.
+_CJK_NAME_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
 # Whitespace-free canonical form: printed titles are frequently split across
 # OCR/extraction line breaks ("论三位一\n体", "A ND MACARIU\nS"); a quote that
 # matches modulo whitespace (and CJK zero-width artifacts) is still verbatim
@@ -307,12 +310,15 @@ def _separate_bylines(value, resolved, blocks):
     page = resolved[0]["locator"].get("physical_page_index")
     if page is None:
         return False
-    previous = -1
+    previous = (-1, -1)
     for person, span in zip(value, resolved, strict=True):
-        index = positions[span["block_id"]]
-        if index <= previous or span["locator"].get("physical_page_index") != page:
+        position = (
+            positions[span["block_id"]],
+            span["locator"].get("char_start", 0),
+        )
+        if position <= previous or span["locator"].get("physical_page_index") != page:
             return False
-        previous = index
+        previous = position
         # TeX PDFs often place a spacing acute before the vowel.
         quote = re.sub(r"´([aeiouyAEIOUY])", lambda m: m[1] + "\u0301", span["quote"])
         names = _value_strings(person)
@@ -566,7 +572,12 @@ def _value_strings(value: Any) -> list[str]:
                 else:
                     candidates.add(f"{month} {parts[0]}")
             return sorted(candidates, key=len, reverse=True)
-        name = " ".join(str(value.get(key, "")).strip() for key in ("given", "family")).strip()
+        given = str(value.get("given", "")).strip()
+        family = str(value.get("family", "")).strip()
+        if _CJK_NAME_RE.search(given + family):
+            name = f"{family}{given}"
+        else:
+            name = " ".join(part for part in (given, family) if part)
         return [name] if name else []
     if isinstance(value, list):
         return [part for item in value for part in _value_strings(item)]

@@ -85,14 +85,14 @@ class _TargetedStub:
 
 
 def _run_targeted(monkeypatch, answers, state, blocks=BLOCKS, zones=ZONES,
-                  evaluated=("title", "publisher", "issued", "author")):
+                  evaluated=("title", "publisher", "issued", "author"), selection=None):
     stub = _TargetedStub(answers)
     monkeypatch.setattr(dspy_extract.dspy, "Predict", stub)
     monkeypatch.setattr(dspy_extract.dspy, "context", lambda **kwargs: nullcontext())
     calls = dspy_extract._refine_empty_fields(
         object(), state["accepted"], state["evidence"], state["drops"],
         state["confidences"], state["reasons"], state["sources"],
-        blocks, zones, set(evaluated))
+        blocks, zones, set(evaluated), selection=selection)
     return calls, stub
 
 
@@ -146,6 +146,31 @@ def test_one_empty_publisher_produces_exactly_one_call_and_fills_it(monkeypatch)
     assert [call["field"] for call in stub.calls] == ["publisher"]
     assert stub.calls[0]["source_blocks"][0]["id"] == "p2_b1"
     assert state["accepted"]["publisher"] == PRESS
+
+
+def test_rejected_author_answer_logs_citation_and_prompt_blocks(monkeypatch):
+    state = _state({
+        "title": TITLE, "publisher": PRESS, "issued": {"date-parts": [[2011]]},
+    })
+    selection = {}
+    calls, _ = _run_targeted(
+        monkeypatch,
+        [{"value": [{"literal": AUTHOR}], "block_id": "p1_b2", "quote": "Invented Author"}],
+        state, selection=selection)
+
+    assert calls == 1
+    assert "author" not in state["accepted"]
+    assert state["drops"]["author"]["targeted"] == "rejected"
+    assert selection["author_rejections"] == [{
+        "stage": "targeted",
+        "value": [{"literal": AUTHOR}],
+        "citation": {"block_id": "p1_b2", "quote": "Invented Author"},
+        "reason": "quote_mismatch",
+        "cited_prompt_blocks": [
+            {"id": "p1_b1", "text": TITLE},
+            {"id": "p1_b2", "text": AUTHOR},
+        ],
+    }]
 
 
 def test_rejected_answer_keeps_the_drop_and_marks_the_attempt(monkeypatch):
