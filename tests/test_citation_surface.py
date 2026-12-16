@@ -278,6 +278,7 @@ def test_record_alias_map_points_old_versions_to_current_ingestion(tmp_path):
     assert data["aliases"]["blaney_2017_draft_oldhash"]["folder"] == "blaney_2017_final_newhash"
     assert data["aliases"][old_prov["record"]["public_id"]]["public_id"] == new_prov["record"]["public_id"]
     assert resolve_record_alias(str(corpus), "oldrecord0000000")["folder"] == "blaney_2017_final_newhash"
+    assert resolve_record_alias(str(corpus), new_prov["record"]["public_id"])["record_id"] == new_csl["id"]
 
 
 # ---------------------------------------------------------------------------

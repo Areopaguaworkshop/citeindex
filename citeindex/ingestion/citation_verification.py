@@ -637,7 +637,7 @@ def _find_evidence(value: Any, evidence: Iterable[dict[str, Any]]) -> dict[str, 
     roman_year = None
     if isinstance(value, dict) and "date-parts" in value:
         parts = next((group for group in value.get("date-parts", []) if isinstance(group, list)), [])
-        if parts and type(parts[0]) is int and 1400 <= parts[0] <= 2030:
+        if len(parts) == 1 and type(parts[0]) is int and 1400 <= parts[0] <= 2030:
             roman_year = parts[0]
     # Keep the same group shape as ``groups``: a candidate can normalise to an
     # empty string (for example a lone soft hyphen), and filtering it here would

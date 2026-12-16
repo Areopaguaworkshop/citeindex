@@ -1009,7 +1009,7 @@ If you use CiteIndex in your work, please cite it:
 
 **APA:**
 
-> ajia. (2026). *CiteIndex: Ingest sources with proper citation* (Version 0.18.0). MIT. https://github.com/Areopaguaworkshop/citeindex
+> ajia. (2026). *CiteIndex: Ingest sources with proper citation* (Version 0.18.1). MIT. https://github.com/Areopaguaworkshop/citeindex
 
 **BibTeX:**
 
@@ -1017,7 +1017,7 @@ If you use CiteIndex in your work, please cite it:
 @software{citeindex2025,
   author  = {Yongjia, Yuan},
   title   = {CiteIndex: Ingest sources with proper citation},
-  version = {0.18.0},
+  version = {0.18.1},
   year    = {2026},
   license = {MIT},
   url     = {https://github.com/Areopaguaworkshop/citeindex},
@@ -1030,7 +1030,7 @@ If you use CiteIndex in your work, please cite it:
   pytest) on Python 3.12/3.13 (`.github/workflows/tests.yml`). MCP tests are
   skipped when the optional `mcp` extra is absent. Branch-coverage gate at
   ~40%, ratcheting toward 85% as legacy modules gain tests.
-- PyPI: `citeindex` **0.18.0** published 2026-12-16; the optional `[mcp]` extra
+- PyPI: `citeindex` **0.18.1** published 2026-12-16; the optional `[mcp]` extra
   and bundled `citation-verification` skill are included in the release.
 - MCP server: optional `citeindex[mcp]` extra and `citeindex-mcp` entry point
   expose library search/read, `citation_verify`, `citation_format`, and

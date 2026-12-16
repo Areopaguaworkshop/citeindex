@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.18.1 — 2026-12-16
+
+- Keep sources with matching citation slugs in separate alias histories unless their record ID or source digest and page scope establish a match.
+- Resolve current public record IDs and prevent unrelated historical records from redirecting through older alias maps.
+- Use Roman-numeral year evidence only for year-precision dates.
+
 ## v0.18.0 — 2026-12-16
 
 - Expanded the PDF bibliography locator to multi-page roles: front cover, full
