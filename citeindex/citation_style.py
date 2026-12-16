@@ -4,6 +4,11 @@ import os
 from citeproc import Citation, CitationItem, CitationStylesBibliography, CitationStylesStyle
 from citeproc.source.json import CiteProcJSON
 
+_INTERNAL_SOURCE_GENRES = frozenset({
+    "digital_pdf", "scanned_pdf", "mixed_pdf", "url_article", "media",
+    "office_document", "djvu_document",
+})
+
 
 def get_style_path(style_name: str) -> str | None:
     """
@@ -41,14 +46,21 @@ def format_bibliography(csl_json_data: list[dict], style_name: str) -> tuple[str
         if not style_path:
             return f"Error: Style '{style_name}' not found.", ""
 
-        bib_source = CiteProcJSON(csl_json_data)
+        cleaned_items = []
+        for item in csl_json_data:
+            if not isinstance(item, dict):
+                continue
+            if item.get("genre") in _INTERNAL_SOURCE_GENRES:
+                item = {key: value for key, value in item.items() if key != "genre"}
+            cleaned_items.append(item)
+        bib_source = CiteProcJSON(cleaned_items)
         bib_style = CitationStylesStyle(style_path, validate=False)
         
         bibliography = CitationStylesBibliography(bib_style, bib_source)
 
         # Create and register Citation objects
         citations_to_register = []
-        for item in csl_json_data:
+        for item in cleaned_items:
             citation_id = item.get('id')
             if citation_id:
                 citation = Citation([CitationItem(citation_id)])

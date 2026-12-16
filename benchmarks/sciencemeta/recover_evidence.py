@@ -6,9 +6,9 @@ import re
 from pathlib import Path
 
 import pymupdf
-
 from census import build_command, census, read_manifest, read_predictions
-from score import _prediction_rows, main as score_run
+from score import _prediction_rows
+from score import main as score_run
 
 FIELD_CUES = {
     "title": re.compile(r"\btitle page\b|書名|书名", re.I),

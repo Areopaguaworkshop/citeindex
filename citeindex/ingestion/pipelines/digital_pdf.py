@@ -663,7 +663,7 @@ def run(
     base_csl = make_basic_csl(
         source_id=source_id, title=title,
         csl_type=doc_type_to_csl_type(cfg.doc_type_override or determine_doc_type(pdf_path, num_pages)),
-        extra={"genre": source_type},
+        extra={},
     )
     from .dspy_extract import build_source_blocks, select_candidate_regions
     # Use original PyMuPDF blocks before layout cleanup removes imprint text.

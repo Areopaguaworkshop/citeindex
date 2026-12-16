@@ -12,6 +12,7 @@ Workflow:
 """
 
 import hashlib
+import html as html_lib
 import logging
 import os
 import re
@@ -622,6 +623,46 @@ def _extract_html_head_metadata(html: str) -> dict[str, Any]:
     return meta
 
 
+_DATE_TOKEN_RE = re.compile(
+    r"\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?"
+    r"|\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    r"|\d{4}[-/]\d{1,2}(?!\d)"
+    r"|(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+\d{1,2},?\s+\d{4}"
+    r"|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}"
+    r"|\b(?:1[5-9]|20)\d{2}\b",
+    re.IGNORECASE,
+)
+
+
+def _trafilatura_date_supported(html: str, date_str: str) -> bool:
+    """Require a heuristic date to appear as a date token outside URLs/attributes.
+
+    Trafilatura can pick a date out of a linked URL or footnote (for example
+    ``.../2009/05/18/...``) and present it as the host page's publication date.
+    A fallback date is accepted only when the same date appears in visible
+    page text or metadata attributes, not inside an href/src URL.
+    """
+    parsed = _parse_date_string(str(date_str))
+    if not parsed:
+        return False
+    expected = parsed.get("date-parts", [[]])[0]
+    text = html_lib.unescape(html)
+    text = re.sub(r"(?is)<(?:script|style)\b.*?</(?:script|style)>", " ", text)
+    text = re.sub(r"(?is)\b(?:href|src)\s*=\s*(?:\"[^\"]*\"|'[^']*')", " ", text)
+    text = re.sub(r"https?://[^\s\"'<>]+", " ", text)
+    # Bare domain paths (e.g. digitisation.example.org/wp/2009/05/18/post)
+    # are URL references, not visible publication dates.
+    text = re.sub(r"(?i)\b(?:[\w-]+\.)+[a-z]{2,}/\S*", " ", text)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    for match in _DATE_TOKEN_RE.finditer(text):
+        token_parsed = _parse_date_string(match.group(0))
+        if token_parsed and token_parsed.get("date-parts", [[]])[0] == expected:
+            return True
+    return False
+
+
 def _extract_metadata(html: str, url: str) -> dict[str, Any]:
     """Extract metadata with Zotero primary, HTML meta/JSON-LD secondary, and trafilatura fallback."""
     meta = _extract_metadata_zotero(url)
@@ -644,7 +685,10 @@ def _extract_metadata(html: str, url: str) -> dict[str, Any]:
     if not merged.get("author") and metadata_obj and metadata_obj.author:
         merged["author"] = metadata_obj.author
     if not merged.get("date") and metadata_obj and metadata_obj.date:
-        merged["date"] = metadata_obj.date
+        if _trafilatura_date_supported(html, metadata_obj.date):
+            merged["date"] = metadata_obj.date
+        else:
+            logger.info("Ignoring ungrounded trafilatura date %r", metadata_obj.date)
 
     return merged
 
@@ -1469,6 +1513,23 @@ def run(
                 if supported:
                     field_evidence[field] = supported
         csl_extra["_citation_source"] = guidance_csl.get("_citation_source", "in_page_guidance")
+
+    # A proceedings/volume title ending in a year (e.g. "... Congress 2012")
+    # source-supports the publication year when no date field was found.
+    if "issued" not in csl_extra:
+        container_year = re.search(r"(?<!\d)((?:1[5-9]|20)\d{2})\s*$", str(csl_extra.get("container-title") or ""))
+        container_evidence = field_evidence.get("container-title")
+        if container_year and isinstance(container_evidence, dict):
+            proposed_issued = {"date-parts": [[int(container_year.group(1))]]}
+            probe = {
+                "block_id": container_evidence.get("block_id")
+                or (container_evidence.get("locator") or {}).get("block_id"),
+                "quote": container_evidence.get("quote", ""),
+            }
+            supported = validate_block_evidence("issued", proposed_issued, probe, source_blocks)
+            if supported:
+                csl_extra["issued"] = proposed_issued
+                field_evidence["issued"] = supported
     if "author" in field_evidence:
         supported = validate_block_evidence("author", csl_extra.get("author"), field_evidence.pop("author"), source_blocks)
         if supported:

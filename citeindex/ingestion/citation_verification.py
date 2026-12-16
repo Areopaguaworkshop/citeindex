@@ -144,11 +144,12 @@ def _supports_quote(field: str, value: Any, quote: str) -> bool:
     if field not in {*NAME_FIELDS, "title", "subtitle", "publisher", "publisher-place"}:
         return False
     normalized = _plain(quote)
-    if all(_plain(part) in normalized for part in _value_strings(value)):
+    groups = _value_alternatives(value)
+    if all(any(_plain(candidate) in normalized for candidate in group) for group in groups):
         return True
     # Multi-line OCR tolerance: value words may straddle line breaks in the
     # quote; whitespace-stripped containment still entails support.
-    return all(_compact(part) in _compact(quote) for part in _value_strings(value))
+    return all(any(_compact(candidate) in _compact(quote) for candidate in group) for group in groups)
 
 
 def _empty_value(value: Any) -> bool:
@@ -321,8 +322,9 @@ def _separate_bylines(value, resolved, blocks):
         previous = position
         # TeX PDFs often place a spacing acute before the vowel.
         quote = re.sub(r"´([aeiouyAEIOUY])", lambda m: m[1] + "\u0301", span["quote"])
-        names = _value_strings(person)
-        if not names or _plain(names[0]) != _plain(unicodedata.normalize("NFC", quote)):
+        groups = _value_alternatives(person)
+        names = groups[0] if groups else []
+        if not any(_plain(name) == _plain(unicodedata.normalize("NFC", quote)) for name in names):
             return False
     return True
 
@@ -546,16 +548,23 @@ def _evidence_rank(item: dict[str, Any]) -> int:
     return 90 if isinstance(page, int) and page <= 1 else 70
 
 
-def _value_strings(value: Any) -> list[str]:
+def _value_alternatives(value: Any) -> list[list[str]]:
+    """Alternative printed renderings for each required value unit.
+
+    Most values have one rendering.  Structured CJK names need several: a
+    Chinese name is printed family-first (``蒲積中``), while a transliterated
+    Western name in CJK script is often printed given-first with a middle dot
+    (``威廉·哈维``).  Callers must require only one rendering per unit.
+    """
     if isinstance(value, str):
-        return [value]
+        return [[value]]
     if isinstance(value, dict):
         if "literal" in value:
-            return _value_strings(value["literal"])
+            return _value_alternatives(value["literal"])
         if "date-parts" in value:
             parts = next((group for group in value.get("date-parts", []) if isinstance(group, list)), [])
             if not parts:
-                return []
+                return [[]]
             raw = [str(part) for part in parts]
             padded = [raw[0]] + [part.zfill(2) for part in raw[1:]]
             candidates = {"-".join(raw), "-".join(padded), "/".join(raw), "/".join(padded), " ".join(raw), "".join(padded)}
@@ -571,19 +580,36 @@ def _value_strings(value: Any) -> list[str]:
                         candidates.update((f"{name} {parts[2]}, {parts[0]}", f"{parts[2]} {name} {parts[0]}"))
                 else:
                     candidates.add(f"{month} {parts[0]}")
-            return sorted(candidates, key=len, reverse=True)
+            return [sorted(candidates, key=len, reverse=True)]
         given = str(value.get("given", "")).strip()
         family = str(value.get("family", "")).strip()
+        if not given and not family:
+            return [[]]
         if _CJK_NAME_RE.search(given + family):
-            name = f"{family}{given}"
-        else:
-            name = " ".join(part for part in (given, family) if part)
-        return [name] if name else []
+            renderings: list[str] = []
+            for candidate in (
+                f"{family}{given}",
+                f"{given}{family}",
+                f"{family} {given}",
+                f"{given} {family}",
+                f"{family}·{given}",
+                f"{given}·{family}",
+                f"{family}・{given}",
+                f"{given}・{family}",
+            ):
+                if candidate and candidate not in renderings:
+                    renderings.append(candidate)
+            return [renderings]
+        return [[f"{given} {family}".strip()]]
     if isinstance(value, list):
-        return [part for item in value for part in _value_strings(item)]
+        return [group for item in value for group in _value_alternatives(item)]
     if isinstance(value, (int, float)):
-        return [str(value)]
+        return [[str(value)]]
     return []
+
+
+def _value_strings(value: Any) -> list[str]:
+    return [part for group in _value_alternatives(value) for part in group]
 
 
 def _roman_to_int(numeral: str) -> int:
@@ -597,8 +623,12 @@ def _roman_to_int(numeral: str) -> int:
 
 
 def _find_evidence(value: Any, evidence: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
-    values = [item.casefold().strip() for item in _value_strings(value) if item.strip()]
-    if not values:
+    groups = [
+        [candidate.casefold().strip() for candidate in group if candidate.strip()]
+        for group in _value_alternatives(value)
+    ]
+    groups = [group for group in groups if group]
+    if not groups:
         return None
     # Scholarly imprints print year as a Roman numeral ('PARISIIS MDCCCCXLIX'
     # = 1949): the Arabic year is genuine support even though it is not the
@@ -609,15 +639,34 @@ def _find_evidence(value: Any, evidence: Iterable[dict[str, Any]]) -> dict[str, 
         parts = next((group for group in value.get("date-parts", []) if isinstance(group, list)), [])
         if parts and type(parts[0]) is int and 1400 <= parts[0] <= 2030:
             roman_year = parts[0]
+    # Keep the same group shape as ``groups``: a candidate can normalise to an
+    # empty string (for example a lone soft hyphen), and filtering it here would
+    # break the strict zip below.
+    normal_groups = [
+        [_normalise_evidence(raw).casefold() for raw in group]
+        for group in groups
+    ]
     for item in evidence:
-        quote = item["quote"].casefold()
+        raw_quote = str(item["quote"])
+        quote = raw_quote.casefold()
+        normal_quote = _normalise_evidence(raw_quote).casefold()
         if isinstance(value, dict) and "date-parts" in value:
-            matched = any(candidate in quote for candidate in values)
+            matched = any(
+                candidate in quote or (normal_candidate and normal_candidate in normal_quote)
+                for group, normal_group in zip(groups, normal_groups, strict=True)
+                for candidate, normal_candidate in zip(group, normal_group, strict=True)
+            )
             if not matched and roman_year is not None:
                 matched = any(_roman_to_int(m.group()) == roman_year
                               for m in re.finditer(r"\b[mdclxvi]{6,18}\b", quote))
         else:
-            matched = all(candidate in quote for candidate in values)
+            matched = all(
+                any(
+                    candidate in quote or (normal_candidate and normal_candidate in normal_quote)
+                    for candidate, normal_candidate in zip(group, normal_group, strict=True)
+                )
+                for group, normal_group in zip(groups, normal_groups, strict=True)
+            )
         if matched:
             return item
     return None

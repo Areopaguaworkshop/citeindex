@@ -2,23 +2,24 @@
 
 import argparse
 import hashlib
-import sys
-from datetime import datetime, timezone
 import json
 import re
+import sys
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
 
 import dspy
-
-from citeindex.ingestion.pipelines import book_field_signatures as sig
-from citeindex.llm import get_llm_model
 from census import read_manifest, read_predictions, run_attempt
 from paired import compare
 from recover_evidence import select_pages
-from score import _prediction_rows, main as score_run
+from score import _prediction_rows
+from score import main as score_run
+
+from citeindex.ingestion.pipelines import book_field_signatures as sig
+from citeindex.llm import get_llm_model
 
 SIGNATURES = {
     "title": (sig.ExtractBookTitle, "candidates"),
@@ -33,6 +34,47 @@ def normalized(value):
     return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
 
 
+_CONTRIBUTOR_EVIDENCE_RE = re.compile(
+    r"(?:参加|参与)[^。\n]{0,30}(?:编写|撰稿|写作|创作)"
+    r"|(?:编写|撰稿)[^。\n]{0,10}(?:工作|人员)"
+    r"|等[^。\n]{0,12}(?:老师|人|同志)?[^。\n]{0,8}(?:参与|参加)[^。\n]{0,30}(?:编写|撰稿|写作)"
+    r"|(?:编\s*写|撰\s*写|编\s*著|撰\s*稿)\s*了?\s*第[一二三四五六七八九十百零〇0-9]+章"
+    r"|\(\s*\d+\s*\)\s*$"
+)
+_ROLE_MARKER_RE = re.compile(r"[著編编撰译譯]")
+
+
+def contributor_evidence(candidate):
+    """True when every evidence span only names a contributor, not a byline."""
+    spans = getattr(candidate, "evidence", None) or []
+    return bool(spans) and all(
+        _CONTRIBUTOR_EVIDENCE_RE.search(str(span.quote or "")) for span in spans
+    )
+
+
+def malformed_author(value):
+    """True when an existing literal author carries glued role text."""
+    items = value if isinstance(value, list) else [value]
+    for item in items:
+        if isinstance(item, dict):
+            literal = item.get("literal")
+            if literal and _ROLE_MARKER_RE.search(str(literal)):
+                return True
+            parts = " ".join(str(item.get(key) or "") for key in ("given", "family"))
+            if _ROLE_MARKER_RE.search(parts):
+                return True
+    return False
+
+
+def _author_name(value):
+    if isinstance(value, dict):
+        literal = value.get("literal")
+        if literal:
+            return str(literal)
+        return " ".join(str(value.get(part) or "") for part in ("given", "family")).strip()
+    return str(value or "")
+
+
 def valid_isbn(value):
     digits = re.sub(r"[\s-]", "", value).upper()
     if re.fullmatch(r"\d{9}[\dX]", digits, re.ASCII):
@@ -44,7 +86,10 @@ def valid_isbn(value):
 
 def resolve(field, candidates):
     if field == "author":
-        authors = [c for c in candidates if c.role == "author"]
+        authors = [
+            c for c in candidates
+            if c.role == "author" and not contributor_evidence(c)
+        ]
         names = {normalized(c.printed_name): c.printed_name for c in authors}
         return [{"literal": name} for name in names.values()] or None, authors
     if field == "publisher":
@@ -145,6 +190,32 @@ def apply_results(record, results):
                                        "proposed": value}]
             value = None
         if value:
+            if field == "author" and csl.get("author"):
+                prior_names = {
+                    normalized(_author_name(item))
+                    for item in (csl["author"] if isinstance(csl["author"], list) else [csl["author"]])
+                    if normalized(_author_name(item))
+                }
+                proposed_names = {
+                    normalized(_author_name(item)) for item in value
+                    if normalized(_author_name(item))
+                }
+                if prior_names and proposed_names:
+                    completion = all(
+                        any(prior != proposed and prior in proposed for proposed in proposed_names)
+                        for prior in prior_names
+                    )
+                    if prior_names == proposed_names:
+                        value = None
+                    elif malformed_author(csl["author"]) or completion:
+                        # Replace only for malformed values (glued role text) or
+                        # a strict one-name completion such as 哈维 -> 威廉·哈维.
+                        pass
+                    else:
+                        attempts = [*attempts, {"outcome": "baseline_author_disagreement",
+                                               "proposed": value}]
+                        value = None
+        if value:
             if field == "title":
                 value, subtitle = value
                 csl.pop("subtitle", None)
@@ -199,7 +270,7 @@ def main():
         parser.error("Existing predictions lack run metadata. Use a fresh output directory.")
     else:
         metadata.write_text(json.dumps({"config": config, "command": sys.argv,
-                                        "started_at": datetime.now(timezone.utc).isoformat()}, indent=2) + "\n")
+                                        "started_at": datetime.now(UTC).isoformat()}, indent=2) + "\n")
     cached = _prediction_rows(read_predictions(args.replay_attempts)) if args.replay_attempts else {}
     baseline = _prediction_rows(read_predictions(args.baseline))
     expanded = _prediction_rows(read_predictions(args.expanded)) if args.expanded else {}
@@ -231,7 +302,7 @@ def main():
                 continue
             extra = expanded.get(record["id"], {}).get("source_blocks")
             if not extra and args.recover:
-                extra = cache(lambda: recover(record["id"]))
+                extra = cache(lambda source_id=record["id"]: recover(source_id))
             result = record
             if record["status"] == "ok":
                 result = (replay(record, cached[record["id"]]) if args.replay_attempts

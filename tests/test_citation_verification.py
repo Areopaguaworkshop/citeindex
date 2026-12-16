@@ -272,3 +272,25 @@ def test_invented_title_still_rejected_under_tolerance():
     blocks = [{"id": "a", "text": "Plain Title", "physical_page_index": 0}]
     assert citation_verification.validate_block_evidence(
         "title", "Invented", [{"block_id": "a", "quote": "Plain Title"}], blocks) is None
+
+
+def test_full_width_digits_and_dashes_support_canonical_values():
+    blocks = [
+        {"id": "b_date", "text": "２０１２年３月第　一　版", "physical_page_index": 2},
+        {"id": "b_isbn", "text": "ISBN ９７８‐７‐０３‐０３３６６１‐３", "physical_page_index": 2},
+    ]
+    assert citation_verification.validate_block_evidence(
+        "issued", {"date-parts": [[2012]]},
+        {"block_id": "b_date", "quote": "２０１２年３月第　一　版"}, blocks)
+    assert citation_verification.validate_block_evidence(
+        "ISBN", "978-7-03-033661-3",
+        {"block_id": "b_isbn", "quote": "ISBN ９７８‐７‐０３‐０３３６６１‐３"}, blocks)
+
+
+def test_evidence_lookup_survives_values_that_normalise_to_empty():
+    # A lone soft hyphen normalises to an empty string; it must not satisfy
+    # every quote and must not break the candidate/normal-form alignment.
+    assert citation_verification._find_evidence("\u00ad", [{"quote": "anything"}]) is None
+    assert citation_verification._find_evidence(
+        "2012", [{"quote": "２０１２年３月第　一　版"}]
+    ) is not None

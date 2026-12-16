@@ -33,6 +33,14 @@ PUBLISHER_MARKERS = ("press", "publications", "verlag", "books", "inc", "ltd",
 TITLE_SEPARATOR = re.compile(r":\s+|\s*：\s*")
 TITLE_FULL_KEY = "_title_full"
 
+# Pipeline routing labels are not bibliographic genres. Older records stored
+# them in CSL ``genre``; remove them on normalization/export and keep method
+# provenance in ``source_provenance.json`` instead.
+INTERNAL_SOURCE_GENRES = frozenset({
+    "digital_pdf", "scanned_pdf", "mixed_pdf", "url_article", "media",
+    "office_document", "djvu_document",
+})
+
 
 def publisher_like(value: str) -> bool:
     """True when *value* ends in a word that only a publisher name would carry."""
@@ -86,6 +94,8 @@ def normalize_cataloguing_fields(csl: dict) -> dict:
     left to split, and a filled ``subtitle`` is never overwritten.
     """
     result = dict(csl)
+    if result.get("genre") in INTERNAL_SOURCE_GENRES:
+        result.pop("genre", None)
     publisher = result.get("publisher")
     place = result.get("publisher-place")
     if isinstance(publisher, str) and not (isinstance(place, str) and place.strip()):
@@ -172,6 +182,8 @@ def export_csl(record: dict) -> dict:
     custom = dict(record.get("custom") or {})
     for key, value in record.items():
         if key in {"id", "custom"}:
+            continue
+        if key == "genre" and value in INTERNAL_SOURCE_GENRES:
             continue
         if key in CSL_FIELDS and valid_host_value(key, value):
             result[key] = value

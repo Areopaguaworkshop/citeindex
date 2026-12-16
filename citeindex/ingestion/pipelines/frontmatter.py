@@ -605,6 +605,110 @@ _PAGE_ROLE_CUES = {
     ),
 }
 
+# Extra bibliographic roles for books and theses. Keep these cues multilingual:
+# CJK, Korean, Japanese, and common Western-language thesis/imprint wording.
+_EXTRA_PAGE_ROLE_CUES = {
+    "cover": re.compile(
+        r"^\s*(?:cover|front cover|封面|表紙|표지|couverture|umschlag|cubierta|"
+        r"portada|frontespizio|обложка)\s*$", re.I | re.M
+    ),
+    "colophon": re.compile(
+        r"奥付|奥書|刊記|刊记|牌記|牌记|書尾題記|书尾题记|판권|간기|"
+        r"発行所|発行者|印刷所|\b(?:colophon|printed by|printer\s*:|publication note)\b",
+        re.I,
+    ),
+    "thesis_title": re.compile(
+        r"\b(?:thesis|dissertation|in partial fulfillment|degree of|doctor(?:ate)?|"
+        r"master(?:’s|'s)?|ph\.?d|thèse|tesis|tese|dissertazione|diplomarbeit|"
+        r"masterarbeit|диссертация|магистр)\b|"
+        r"学位论文|學位論文|論文|学位申請|博士|硕士|碩士|修士|학위논문|학위|석사|박사",
+        re.I,
+    ),
+    "thesis_approval": re.compile(
+        r"\b(?:approval page|signature page|approved by|thesis committee|dissertation committee|"
+        r"committee members?|advisor|adviser|supervisor|co-supervisor|chair(?:person)?|dean|"
+        r"board of examiners|oral examination|page d’approbation|page d'approbation|approuvé|"
+        r"approuvée|jury|directeur de thèse|directrice de thèse|rapporteur|soutenance|"
+        r"président du jury|genehmigungsseite|betreuer|gutachter|prüfungsausschuss|"
+        r"página de aprobación|aprobado|director de tesis|tribunal|relatore|commissione|"
+        r"страница утверждения|утверждено|научный руководитель|комитет|диссертация|"
+        r"banca|orientador|aprovado)\b|"
+        r"论文答辩|論文答辯|答辩委员会|答辯委員會|指导教师|指導教師|指导老师|指導老師|导师|導師|"
+        r"评审委员|評審委員|学位论文答辩|學位論文答辯|지도교수|심사위원|"
+        r"審査委員|指導教員|承認書",
+        re.I,
+    ),
+    "thesis_copyright": re.compile(
+        r"©|\bcopyright\b|\ball rights reserved\b|tous droits réservés|"
+        r"alle rechte vorbehalten|todos los derechos reservados|"
+        r"tutti i diritti riservati|все права защищены|版权所有|版權所有|著作权|著作權|"
+        r"无断転載|無断転載|무단전재|판권|版权页|版權頁",
+        re.I,
+    ),
+}
+_PAGE_ROLE_CUES_ALL = {**_PAGE_ROLE_CUES, **_EXTRA_PAGE_ROLE_CUES}
+
+
+def selected_page_role_priority(role: str) -> int:
+    """Return the precedence rank for a locator-selected page role.
+
+    Shared by deterministic page selection and LLM selected-page
+    normalisation so role wording and CJK translations stay aligned.
+    """
+    role = str(role or "").casefold()
+    if "title" in role or "标题" in role or "書名" in role or "书名" in role:
+        return 0
+    if "cover" in role or "封面" in role:
+        return 1
+    if any(token in role for token in (
+        "approval", "signature", "committee", "degree", "submission",
+        "答辩", "答辯", "委员会", "委員會", "指导教师", "指導教師", "导师", "導師",
+        "签名", "簽名", "署名", "심사", "지도", "審査", "承認",
+    )):
+        return 2
+    if any(token in role for token in (
+        "copyright", "imprint", "cip", "版权", "版權", "©",
+    )):
+        return 3
+    if any(token in role for token in ("colophon", "奥付", "刊記", "刊记", "牌記", "牌记")):
+        return 4
+    if any(token in role for token in ("preface", "postface", "序", "跋")):
+        return 5
+    if any(token in role for token in ("contents", "目錄", "目录", "目次")):
+        return 7
+    if any(token in role for token in ("article", "chapter")):
+        return 2
+    return 6
+
+# Approval pages are only strong when the page itself names an approval/committee
+# event. Advisor/chair names are supporting cues unless the same page also
+# carries degree/thesis context; this avoids promoting prefaces and acknowledgments
+# that merely mention "my supervisor".
+_THESIS_APPROVAL_STRONG_RE = re.compile(
+    r"\b(?:approval page|signature page|approved by|thesis committee|"
+    r"dissertation committee|committee members?|board of examiners|oral examination|"
+    r"page d’approbation|page d'approbation|página de aprobación|"
+    r"página de aprovação|pagina di approvazione|genehmigungsseite|"
+    r"страница утверждения)\b|"
+    r"论文答辩|論文答辯|答辩委员会|答辯委員會|学位论文答辩|學位論文答辯|심사위원|"
+    r"審査委員|承認書|签名页|簽名頁",
+    re.I,
+)
+_THESIS_APPROVAL_ROLE_RE = re.compile(
+    r"\b(?:advisor|adviser|supervisor|co-supervisor|chair(?:person)?|dean|jury|"
+    r"directeur de thèse|directrice de thèse|rapporteur|soutenance|"
+    r"président du jury|betreuer|gutachter|prüfungsausschuss|aprobado|"
+    r"director de tesis|tribunal|relatore|commissione|утверждено|"
+    r"научный руководитель|комитет|banca|orientador)\b|"
+    r"指导教师|指導教師|指导老师|指導老師|导师|導師|评审委员|評審委員|지도교수|指導教員",
+    re.I,
+)
+_THESIS_DEGREE_CONTEXT_RE = re.compile(
+    r"(?:thesis|dissertation|degree|doctor|master|ph\.?d|"
+    r"学位|學位|論文|论文|博士|硕士|碩士|修士|학위|석사|박사)",
+    re.I,
+)
+
 
 def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, list[dict]]:
     """Rank available physical pages by role using heuristic scores and visible cues."""
@@ -624,7 +728,7 @@ def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, 
     sizes = [b["max_font_size"] for items in pages.values() for b in items
              if b.get("max_font_size")]
     typical_size = median(sizes) if sizes else None
-    rankings: dict[str, list[dict]] = {role: [] for role in ("title_page", *_PAGE_ROLE_CUES)}
+    rankings: dict[str, list[dict]] = {role: [] for role in ("title_page", *_PAGE_ROLE_CUES_ALL)}
     from .identifiers import analyze, role_points, zone_bonus
 
     for page, items in pages.items():
@@ -634,7 +738,7 @@ def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, 
             continue
         imprint_points, article_points = role_points(info)
         bonus = zone_bonus(page, total_pages)
-        cues = {role: regex.search(value) for role, regex in _PAGE_ROLE_CUES.items()}
+        cues = {role: regex.search(value) for role, regex in _PAGE_ROLE_CUES_ALL.items()}
         prominent = typical_size is not None and any(
             b.get("max_font_size", 0) >= 1.4 * typical_size and len(b["text"]) < 240
             for b in items
@@ -681,6 +785,68 @@ def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, 
             features["article_header"]["same_page_combo"] = 10
         if not (page <= 10 or prominent):
             features["title_page"] = {}
+        # --- extended bibliographic roles (books, theses, CJK/other scripts) ---
+        extra_features: dict[str, dict[str, float | int]] = {
+            "cover": {}, "colophon": {}, "thesis_title": {},
+            "thesis_approval": {}, "thesis_copyright": {},
+        }
+        if page <= 3 or cues["cover"]:
+            cover = {}
+            if page == 1:
+                cover["front_position"] = 6
+            elif page == 2:
+                cover["front_position"] = 2
+            if cues["cover"]:
+                cover["cover_cue"] = 6
+            if prominent:
+                cover["prominent_text"] = 4
+            if sparse:
+                cover["sparse_text"] = 2
+            if centered:
+                cover["centered_block"] = 2
+            if imprint[page] >= 6 or cues["imprint"]:
+                cover["imprint_penalty"] = -8
+            if cues["contents"]:
+                cover["contents_penalty"] = -8
+            if cues["thesis_approval"] or cues["thesis_copyright"]:
+                cover["front_matter_penalty"] = -6
+            if len(value) > 1200:
+                cover["long_text_penalty"] = -6
+            extra_features["cover"] = cover
+        if cues["colophon"] or (page > max(10, total_pages - 10) and imprint[page] >= 6):
+            extra_features["colophon"] = {
+                "colophon_cue": 10 if cues["colophon"] else 0,
+                "back_position": 6 if page > max(10, total_pages - 10) else 0,
+                "existing_markers": min(imprint[page], 8),
+            }
+        if cues["thesis_title"]:
+            extra_features["thesis_title"] = {
+                "thesis_cue": 8,
+                "early_page": 5 if page <= 6 else 2 if page <= 10 else 0,
+                "prominent_text": 4 if prominent else 0,
+                "sparse_text": 2 if sparse else 0,
+                "centered_block": 2 if centered else 0,
+                "contents_penalty": -9 if cues["contents"] else 0,
+                "imprint_penalty": -6 if imprint[page] >= 6 or cues["imprint"] else 0,
+            }
+        strong_approval = _THESIS_APPROVAL_STRONG_RE.search(value)
+        role_approval = _THESIS_APPROVAL_ROLE_RE.search(value)
+        degree_context = _THESIS_DEGREE_CONTEXT_RE.search(value)
+        if strong_approval or (role_approval and degree_context):
+            extra_features["thesis_approval"] = {
+                "approval_cue": 12 if strong_approval else 8,
+                "early_page": 5 if page <= 6 else 2 if page <= 10 else 0,
+                "sparse_text": 2 if sparse else 0,
+                "degree_cue": 4 if degree_context else 0,
+            }
+        if cues["thesis_copyright"] and page <= 20:
+            extra_features["thesis_copyright"] = {
+                "copyright_cue": 10,
+                "imprint_markers": min(imprint[page], 8),
+                "early_page": 4 if page <= 6 else 1 if page <= 12 else 0,
+                "copyright_symbol": 3 if re.search(r"©|copyright|版权所有|版權所有", value, re.I) else 0,
+            }
+        features.update(extra_features)
         for role, scores in features.items():
             score = sum(scores.values())
             if score > 0:

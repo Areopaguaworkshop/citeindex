@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
-import sys
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent.parent / "benchmarks" / "authority"
-sys.path.insert(0, str(BENCH))
-
-import score  # noqa: E402
+_SCORE_PATH = BENCH / "score.py"
+_SPEC = importlib.util.spec_from_file_location("authority_score", _SCORE_PATH)
+assert _SPEC and _SPEC.loader
+score = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(score)
 
 ROWS = [json.loads(line) for line in (BENCH / "gold.jsonl").open(encoding="utf-8") if line.strip()]
 

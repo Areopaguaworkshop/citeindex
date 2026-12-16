@@ -195,15 +195,27 @@ def _script_profile(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 class LocateBibliographicPages(dspy.Signature):
-    """Jointly identify the supplied document's type and its bibliographic pages.
+    """Jointly identify the supplied document's type and ALL bibliographic pages.
     Read the original multilingual page blocks. Page numbers are physical
     PDF positions, not printed folios. Classify the supplied work, not works cited
     or reviewed. A whole edited volume is book; a separately supplied contribution
     is chapter. A journal book review is article-journal, not the reviewed book.
     ISBN alone does not distinguish a chapter from its book. Length is not proof.
-    Select title, copyright/imprint/版权页, colophon (刊记/刊記/奥付/牌記/牌记/판권/간기),
-    contents (目錄/目次), preface/postface signature or date, article header/footer,
-    chapter opening and explicit how-to-cite pages. Exclude references and adverts.
+
+    Select every relevant bibliographic page, not only one page. For books consider:
+    front cover (封面; title/author/publisher may also appear here), full title page
+    (title/subtitle/author/editor/translator/publisher/place/edition), copyright or
+    imprint or 版权页 or CIP page on the title verso, colophon (刊記/刊記/奥付/牌記/牌记/
+    판권/간기), contents (目錄/目次), preface/postface signature or date, and
+    explicit how-to-cite pages. A front cover can support title/author/publisher
+    when a full title page is absent, but a full title page and imprint page take
+    precedence when present. For a thesis or dissertation select at most TWO
+    primary bibliographic pages: the title page (title/author/degree/department/
+    institution/date) plus the approval/signature/committee page (答辩/委员会/
+    supervisor/advisor/chair) or the copyright page (©/year/rights) when an
+    approval page is absent; abstract/contents are supporting context only.
+    For articles select the article header/footer.
+    Exclude references, bibliographies and adverts.
     Return type book, chapter, article-journal, entry-encyclopedia, thesis,
     or unknown. Standalone monographs, reports and manuscripts are book.
     For each selected page return page (1-based), role, block_id and an exact
@@ -264,36 +276,133 @@ def _page_window_blocks(blocks, config, total_pages):
             and block["physical_page_index"] + 1 in window]
 
 
+def _unique_role_page(rankings, role, threshold):
+    """Return the unique best page for *role*, or a causal fallback reason."""
+    ranked = rankings.get(role) or []
+    if not ranked or ranked[0]["score"] < threshold:
+        return None, f"weak_{role}_evidence"
+    best, *others = ranked
+    if others and best["score"] - others[0]["score"] < 2:
+        return None, f"competing_{role}_pages"
+    return best["page"], None
+
+
 def _python_locator_pages(rankings, judgement):
-    """Return high-confidence role/page pairs, or an explicit fallback reason."""
-    role_sets = {
-        "book": ("title_page", "imprint"),
-        "paper": ("article_header",),
-        "thesis": ("title_page",),
-    }
-    if judgement["confidence"] < 0.9:
+    """Return high-confidence role/page pairs, or an explicit fallback reason.
+
+    Books select the required title page and imprint/copyright page, then add a
+    distinct cover and/or colophon when their evidence is strong. Theses select
+    the title page plus at most one secondary page (approval preferred, then
+    copyright/imprint), matching the two-page thesis budget.
+    """
+    confidence = judgement.get("confidence", 0)
+    doc_kind = judgement.get("type")
+    if confidence < 0.9:
         return {}, "uncertain_document_type"
-    roles = role_sets.get(judgement["type"])
-    if not roles:
+    if doc_kind not in {"book", "paper", "thesis"}:
         return {}, "document_type_requires_review"
     thresholds = {"title_page": 9, "imprint": 6, "article_header": 7}
     selected = {}
-    for role in roles:
-        ranked = rankings[role]
-        if not ranked or ranked[0]["score"] < thresholds[role]:
-            return {}, f"weak_{role}_evidence"
-        best, *others = ranked
-        if others and best["score"] - others[0]["score"] < 2:
-            return {}, f"competing_{role}_pages"
-        selected[role] = best["page"]
-    return selected, None
+    if doc_kind == "paper":
+        page, reason = _unique_role_page(rankings, "article_header", thresholds["article_header"])
+        if page is None:
+            return {}, reason
+        return {"article_header": page}, None
+    page, reason = _unique_role_page(rankings, "title_page", thresholds["title_page"])
+    if page is None and doc_kind == "thesis":
+        page, alt_reason = _unique_role_page(rankings, "thesis_title", 10)
+        if page is None:
+            return {}, reason
+    if page is None and doc_kind == "book":
+        # A strong front cover can act as the title-page substitute when the
+        # title leaf is missing; its title/author/publisher may be all we have.
+        cover_page, _ = _unique_role_page(rankings, "cover", 12)
+        if cover_page is None:
+            return {}, reason
+        selected["cover"] = cover_page
+        imprint, imprint_reason = _unique_role_page(rankings, "imprint", thresholds["imprint"])
+        if imprint is not None and imprint != cover_page:
+            selected["imprint"] = imprint
+        for role, threshold in (("colophon", 10),):
+            candidate, _ = _unique_role_page(rankings, role, threshold)
+            if candidate is not None and candidate not in selected.values():
+                selected[role] = candidate
+        return dict(sorted(selected.items(), key=lambda item: item[1])), None
+    if page is None:
+        return {}, reason
+    selected["title_page"] = page
+    if doc_kind == "thesis":
+        # Cap at two primary pages: title page + best approval/copyright page.
+        for role, threshold in (
+            ("thesis_approval", 10),
+            ("thesis_copyright", 10),
+            ("imprint", thresholds["imprint"]),
+        ):
+            candidate, candidate_reason = _unique_role_page(rankings, role, threshold)
+            if candidate is None:
+                if candidate_reason and candidate_reason.startswith("competing_"):
+                    return {}, candidate_reason
+                continue
+            if candidate != page:
+                selected[role] = candidate
+                break
+        return selected, None
+    # Book: required title page + imprint, with optional distinct cover/colophon.
+    imprint, reason = _unique_role_page(rankings, "imprint", thresholds["imprint"])
+    if imprint is None:
+        return {}, reason
+    selected["imprint"] = imprint
+    for role, threshold in (("cover", 10), ("colophon", 10)):
+        candidate, candidate_reason = _unique_role_page(rankings, role, threshold)
+        if candidate is None or candidate in selected.values():
+            continue
+        selected[role] = candidate
+    return dict(sorted(selected.items(), key=lambda item: item[1])), None
 
+
+def _normalise_selected_pages(items, document_type):
+    """Deduplicate page roles while keeping source order and thesis page budget."""
+    from .frontmatter import selected_page_role_priority
+
+    def role_rank(item):
+        return selected_page_role_priority(str(item.get("role") or ""))
+
+    deduped = {}
+    for item in items:
+        page = item.get("page")
+        if page not in deduped or role_rank(item) < role_rank(deduped[page]):
+            deduped[page] = item
+    ordered = sorted(deduped.values(), key=lambda item: item.get("page") or 0)
+    if document_type != "thesis":
+        return ordered
+    # Thesis: at most two primary pages — title page plus approval/copyright.
+    title_like = [item for item in ordered if role_rank(item) <= 1]
+    secondary = [
+        item for item in ordered
+        if role_rank(item) in (2, 3)
+    ]
+    # Prefer an approval/signature page over a copyright page regardless of
+    # physical page order (approval usually carries degree/committee metadata).
+    secondary.sort(key=lambda item: (role_rank(item), item.get("page") or 0))
+    chosen = []
+    if title_like:
+        chosen.append(title_like[0])
+        for item in secondary:
+            if item.get("page") != chosen[0].get("page"):
+                chosen.append(item)
+                break
+    else:
+        chosen = ordered[:2]
+    return sorted(chosen, key=lambda item: item.get("page") or 0)
 
 def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     """Classify the document type and record which pages the locator chose.
 
     Hybrid selection expands the opening window with strong ranked evidence.
-    Only blocks supplied by the ingestion scope can enter the locator.
+    The configured ``page_range`` is the base search window, but strongly
+    evidenced cover, title-verso, thesis approval/copyright, and colophon pages
+    may be added even when they sit outside it; supplied blocks remain the hard
+    boundary (for example a scoped ``--pages`` run cannot select unseen pages).
     """
     from ...utils import parse_page_range
     from .frontmatter import rank_bibliographic_roles
@@ -315,9 +424,16 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
         from .identifiers import analyze
 
         for role in ("imprint", "article_header"):
-            window.update(row["page"] for row in rankings[role][:3] if row["score"] >= 20)
+            window.update(row["page"] for row in rankings.get(role, [])[:3] if row["score"] >= 20)
         excluded = {p["page"] for p in _pages_from_blocks(blocks) if analyze(p["text"])["excluded"]}
         window -= excluded
+    # Cover/title-verso/thesis/colophon cues can sit just outside the default
+    # page_range; bring only strongly evidenced pages into the candidate window.
+    for role, threshold in (
+        ("cover", 10), ("colophon", 10), ("thesis_title", 10),
+        ("thesis_approval", 10), ("thesis_copyright", 10),
+    ):
+        window.update(row["page"] for row in rankings.get(role, [])[:3] if row["score"] >= threshold)
     candidates = [b for b in blocks if isinstance(b.get("physical_page_index"), int)
                   and b["physical_page_index"] + 1 in window]
     # Reserve space for every page so a verbose cover cannot crowd out the colophon.
@@ -354,7 +470,10 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
                 locator_route="python", locator_calls=0, status="selected",
                 document_type={"paper": "article-journal"}.get(judgement["type"], judgement["type"]),
                 type_evidence=judgement["evidence"],
-                selected_pages=[{"page": page, "role": role} for role, page in selected.items()],
+                selected_pages=[
+                    {"page": page, "role": role}
+                    for role, page in sorted(selected.items(), key=lambda item: item[1])
+                ],
             )
             return [b for b in candidates if b["physical_page_index"] + 1 in pages], audit
         audit["fallback_reason"] = reason
@@ -381,9 +500,13 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
         logger.warning("Bibliographic locator model failed", exc_info=True)
         audit["status"] = "failed"
         return [], audit
+    validated_selected = []
     for item in result.selected_pages:
         if supported(item) and item.get("page") == by_id[item["block_id"]]["page"]:
-            audit["selected_pages"].append(item)
+            validated_selected.append(item)
+    selected_doc_type = {"report": "book", "manuscript": "book"}.get(
+        result.document_type, result.document_type)
+    audit["selected_pages"] = _normalise_selected_pages(validated_selected, selected_doc_type)
     pages = {item["page"] for item in audit["selected_pages"]}
     evidence = [span for span in result.type_evidence if supported(span)
                 and by_id[span["block_id"]]["page"] in pages][:8]
@@ -472,12 +595,16 @@ class ExtractChapterMetadata(ExtractDocumentMetadata):
 
 
 class ExtractThesisMetadata(ExtractDocumentMetadata):
-    """Extract the thesis title, candidate, degree and institution with quotes.
-    Use the submission or degree page and the thesis date. Distinguish the
-    candidate from supervisors and committee members, the granting university
-    from repositories, and the degree year from deposit or digitization dates.
-    Use publisher for the printed granting institution and genre for the
-    printed degree or thesis designation. Omit unprinted values.
+    """Extract the volume's metadata together with exact quotations for every field.
+    Read the title page, copyright page and approval/signature/committee page;
+    a thesis normally supplies at most two primary pages (title plus approval
+    or copyright). Separate title, subtitle and degree designation; identify the
+    candidate author, supervisors/committee members, degree, department and
+    degree-granting institution, and the submission or degree date. Distinguish
+    the granting university from a repository or publisher; use publisher for the
+    printed granting institution and genre for the printed degree or thesis
+    designation. Never repeat the end of the title as a subtitle. Preserve
+    original script and contributor order. Omit unprinted values.
     """
 
 
@@ -983,14 +1110,15 @@ def _is_byline_page(role: str) -> bool:
     """Recognize locator labels for opening pages without matching running headers."""
     label = re.sub(r"[-_/\s]+", " ", str(role).casefold()).strip()
     return bool(re.fullmatch(
-        r"(?:title(?: page)?|article header|(?:title and )?chapter opening(?: title)?)"
+        r"(?:(?:front )?cover|title(?: page)?|thesis title|article header|"
+        r"(?:title and )?chapter opening(?: title)?)"
         r"(?: and (?:authors|authorship))?", label
     ))
 
 
 def _pdf_byline_evidence(names, citation, blocks, selection, originals):
     """Recover omitted separators only in a complete, cited PDF byline."""
-    from ..citation_verification import _value_strings, evaluate_block_evidence
+    from ..citation_verification import _value_alternatives, evaluate_block_evidence
 
     if not isinstance(names, list) or not 2 <= len(names) <= 8 or not selection:
         return None
@@ -1018,6 +1146,10 @@ def _pdf_byline_evidence(names, citation, blocks, selection, originals):
     if not any(p.get("page") == index + 1 and _is_byline_page(p.get("role", ""))
                for p in selection.get("selected_pages", [])):
         return None
+    quote = citation.get("quote")
+    if not isinstance(quote, str):
+        return None
+    quote_flat = " ".join(quote.split())
     parts = []
     for name in names:
         if not isinstance(name, dict):
@@ -1025,14 +1157,17 @@ def _pdf_byline_evidence(names, citation, blocks, selection, originals):
         if set(name) == {"literal"}:
             part = name["literal"]
         elif set(name) == {"given", "family"} and all(isinstance(v, str) and v.strip() for v in name.values()):
-            part = _value_strings(name)[0]
+            variants = _value_alternatives(name)[0]
+            part = next(
+                (variant for variant in variants if " ".join(variant.split()) in quote_flat),
+                variants[0] if variants else "",
+            )
         else:
             return None
         if not isinstance(part, str) or not part.strip():
             return None
         parts.append(" ".join(part.split()))
-    quote = citation.get("quote")
-    if not isinstance(quote, str) or " ".join(quote.split()) != " ".join(parts):
+    if quote_flat != " ".join(parts):
         return None
     # Do not search other blocks or allow extra names, affiliations or role labels.
     separator = r"(?:\s+and\s+|\s*[,，、]\s*(?:and\s+)?|\s*&\s*|\s+-\s+|\s+)"

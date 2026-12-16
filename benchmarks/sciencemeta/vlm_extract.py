@@ -74,7 +74,7 @@ def main() -> int:
     ap.add_argument("--model", default=MODEL)
     args = ap.parse_args()
 
-    rows = [json.loads(l) for l in open(args.manifest)]
+    rows = [json.loads(line) for line in open(args.manifest)]
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     done = set()

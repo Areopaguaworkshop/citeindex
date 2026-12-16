@@ -22,16 +22,33 @@ manifest, ingestion log), `library/<doc-id>.md`, and `logs/`. See
 [Install](#install) for OCR/media/browser extras and [CLI](#cli) for every
 flag.
 
-## What's new in 0.17.0
+## What's new in 0.18.0
 
-- Local **PaddleOCR** backend and the `ancient-cjk` default: vertical columns,
-  line geometry, no API key.
-- End-of-book colophon fallback for Chinese, Japanese, and Korean books
-  (`牌記` / `奥付` / `간기`).
-- Missing-field recovery in the bundled `citation-verification` skill.
-- Local media ingestion is opt-in (`--media`); the `media` extra no longer
-  pulls WhisperX.
-- URL author names keep surname particles and use the publisher citation line.
+- **Multi-page PDF bibliography locator:** the locator now selects all relevant
+  roles instead of only one page — front cover, full title page,
+  copyright/imprint/CIP page, colophon (`牌記` / `奥付` / `간기`),
+  contents/preface supporting pages — and caps theses at two primary pages
+  (title page plus approval/signature/committee or copyright page). Cues cover
+  Chinese, Japanese, Korean, and common European languages, and strong role
+  pages outside the default `page_range` can enter the candidate window.
+- **CJK and translated-author evidence recovery:** structured family/given names
+  accept printed family-first and given-first renderings, middle-dot forms are
+  normalised in verification and scoring, split same-block bylines are
+  supported, and `cover`/`thesis_title` pages participate in PDF byline recovery.
+- **Stricter evidence and repair handling:** evidence lookup tolerates
+  full-width digits/dashes while rejecting empty normalised values; repair
+  proposals refresh field status, confidence, drops, and review queue metadata;
+  scoped page windows keep separate provenance/version entries.
+- **Human-facing provenance sidecars:** full records add
+  `source_provenance.json`, `locators.json`, and a version/alias map, with
+  expanded MCP resources and **Cite this source** / **About this record**
+  sections in library Markdown.
+- **Citation verification skill guidance:** missing-field recovery, copyright /
+  colophon sweep, quotation-backed repair proposals, and multilingual source
+  cues are documented and exercised by the harness audit.
+- **Release validation:** 902 passed, 6 skipped in the full test suite; new
+  PDF holdout/dev benchmark and skill re-verification reports are recorded
+  locally under the ignored benchmark report directory.
 
 ## How it works
 
@@ -53,6 +70,26 @@ flowchart LR
 3. If a quotation occurs in several places, choose from the matches and
    verify the selected locator. If the evidence supports a correction,
    submit a repair proposal to regenerate the record.
+
+### Citation provenance, locators, and versions
+
+Each full record also writes additive, human-facing artifacts:
+
+- `source_provenance.json` — separates the work-level CSL citation from the
+  digital resource actually consulted (URL or local file, access date,
+  snapshot SHA-256, archive URL when present, extraction method, repairs, and
+  field verification status).
+- `locators.json` — slug-first public identifiers plus paragraph and quotation
+  permalinks derived from `quotation_locators.json`.
+- `corpus/record_aliases.json` — version/alias map that points old record IDs,
+  folders, public IDs, and slugs at the latest ingestion of the same source.
+
+`library/<doc-id>.md` includes a **Cite this source** block (CSL via citeproc,
+consulted URL, access date, version, and snapshot digest) and an **About this
+record** section assembled from `_field_status`, `_field_evidence`,
+`citation_repair.json`, `ingestion_output.json`, and Merkle metadata. The MCP
+server exposes the new artifacts as `citeindex://corpus/{source_id}/locators`
+and `citeindex://corpus/{source_id}/provenance` resources.
 
 For pipeline and storage details, see the [architecture notes](docs/design.md).
 
@@ -347,6 +384,29 @@ any model run. One deliberately non-obvious case: a publisher that is garbled
 on the title page is still printable cleanly on a sampled tail page, so the
 imprint seed reads whichever copy is intact rather than trusting the first
 occurrence.
+
+### PDF author recovery, locator, and verification benchmark (v0.18.0)
+
+Local frozen-block paired evaluations on the PDF development and reserved
+holdout sets measured the author-evidence patch and skill-guided
+re-verification without additional cloud OCR. Detailed reports and
+reproducible runners live under the ignored local directory
+`benchmarks/sciencemeta/reports/gold-v3/`.
+
+| Evaluation | Rows / fields | Control | Patched + fixes | Skill re-verification / combined |
+| --- | --- | --- | --- | --- |
+| 50-PDF reserved holdout | 48 rows / 168 fields | strict 9/48, fields 109/168, author 23/36 | strict 11/48, fields 112/168, author 26/36; 0 paired losses | fixed combined: strict 13/48, fields 118/168; 0 combined losses |
+| 127-PDF development set | 127 rows / 481 fields | strict 33/127, fields 293/481, author 60/96 | strict 37/127, fields 307/481, author 79/96 | skill re-verification: strict 52/127, fields 356/481, author 82/96; 50 field gains, 1 field loss |
+
+The holdout paired run used shared model replies for identical prompts
+(135 replayed, 27 independent control calls); the development paired run used
+290 replayed and 128 independent calls. The skill-guided audit applied 83
+validated corrections across 56 dev records and produced 20 rejected proposals.
+These are development results with small samples and single-run variance; the
+90% production target is not met, and the 50-PDF skill re-verification arm has
+not yet been run. The multi-page locator role changes following these runs are
+covered by unit tests and have not yet been re-benchmarked against the cloud
+models.
 
 ## Python API
 
@@ -778,7 +838,7 @@ the original source evidence; otherwise CiteIndex records `needs_review`.
 | `text_direction` | `--text-direction`, `-td` | `horizontal` | Reading order for scanned PDFs: `horizontal`, `auto`, `vertical`, or `vertical-rl` (top-to-bottom, right-to-left) |
 | `vertical_lang` | `--vertical-lang` | `ch` | CJK language: `ch` (Chinese) or `japan` |
 | `lang` | `--lang`, `-l` | `auto` | OCR language (auto-detect or Tesseract code) |
-| `page_range` | `--page-range`, `--citation-pages`, `-p` | `1-7` | DSPy citation search window: 1-based physical PDF pages; `-3` means the last three pages. When the window starts at page 1, the locator also reads the last three pages for end-of-book CJK colophons (奥付/牌記/판권). Marker-scan hits outside the window are still considered. Does not limit full-document ingestion or the separately selected GROBID engine. |
+| `page_range` | `--page-range`, `--citation-pages`, `-p` | `1-6` | Base citation search window in 1-based physical PDF pages; `-3` means the last three pages. When the window starts at page 1, the locator also reads the last three pages for end-of-book CJK colophons (奥付/牌記/판권), and strongly evidenced cover/title-verso/thesis-approval/copyright/colophon pages may enter the candidate window. Does not limit full-document ingestion or the separately selected GROBID engine. |
 | `doc_type_override` | `--type`, `-t` | auto | `book`, `thesis`, `journal`, or `bookchapter` |
 | `use_layout_analysis` | `--no-layout` | `True` | Disable column/footnote detection |
 | `is_primary` | `--is-primary` | `False` | Line-level granularity (vs paragraph-level) |
@@ -812,9 +872,12 @@ Each ingestion produces a content-addressed corpus folder (for example, `corpus/
 | `source_blocks.json` | Web/media evidence blocks with source coordinates |
 | `web_metadata.json`, `retrieval_metadata.json` | Provider candidates and observed retrieval metadata, when applicable |
 | `quotation_locators.json` | Extracted PDF, HTML, and media quotation spans with the final citation ID and source coordinates |
-| `document.json` | Structured document tree — pages, paragraphs, and `section_tree` for URL articles and PageIndex-augmented PDFs |
+| `document.json` | Structured document tree — pages, paragraphs, and `section_tree` for URL articles and PageIndex-augmented PDFs (full mode) |
 | `pageindex_tree.json` | Persisted CiteIndex/PageIndex hierarchy with page ranges and summaries when PageIndex runs |
 | `merkle.json` | SHA-256 Merkle tree for integrity verification |
+| `layout.json` | Optional layout features sidecar captured alongside PDF extraction |
+| `source_provenance.json` | Work/resource provenance: consulted URL or file, access date, snapshot digest, archive URL, extraction method, repairs, and field status |
+| `locators.json` | Slug-first public IDs plus paragraph and quotation permalinks |
 | `transcript.json` | Timestamped transcript with speaker segments (media only) |
 | `media_metadata.json` | Source media metadata (media only) |
 | `ingestion_output.json` | Full ingestion result with all pipeline outputs |
@@ -946,7 +1009,7 @@ If you use CiteIndex in your work, please cite it:
 
 **APA:**
 
-> ajia. (2026). *CiteIndex: Ingest sources with proper citation* (Version 0.17.0). MIT. https://github.com/Areopaguaworkshop/citeindex
+> ajia. (2026). *CiteIndex: Ingest sources with proper citation* (Version 0.18.0). MIT. https://github.com/Areopaguaworkshop/citeindex
 
 **BibTeX:**
 
@@ -954,20 +1017,20 @@ If you use CiteIndex in your work, please cite it:
 @software{citeindex2025,
   author  = {Yongjia, Yuan},
   title   = {CiteIndex: Ingest sources with proper citation},
-  version = {0.17.0},
+  version = {0.18.0},
   year    = {2026},
   license = {MIT},
   url     = {https://github.com/Areopaguaworkshop/citeindex},
 }
 ```
 
-## Status (2026-11-29)
+## Status (2026-12-16)
 
-- Tests: 733 passing, 6 skipped in the full local suite; CI (ruff + mypy +
+- Tests: 902 passing, 6 skipped in the full local suite; CI (ruff + mypy +
   pytest) on Python 3.12/3.13 (`.github/workflows/tests.yml`). MCP tests are
   skipped when the optional `mcp` extra is absent. Branch-coverage gate at
   ~40%, ratcheting toward 85% as legacy modules gain tests.
-- PyPI: `citeindex` **0.17.0** published 2026-11-29; the optional `[mcp]` extra
+- PyPI: `citeindex` **0.18.0** published 2026-12-16; the optional `[mcp]` extra
   and bundled `citation-verification` skill are included in the release.
 - MCP server: optional `citeindex[mcp]` extra and `citeindex-mcp` entry point
   expose library search/read, `citation_verify`, `citation_format`, and

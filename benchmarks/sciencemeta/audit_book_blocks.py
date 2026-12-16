@@ -7,9 +7,10 @@ from collections import Counter
 from pathlib import Path
 
 from book_fields import normalized, supported
-from citeindex.ingestion.pipelines.book_field_signatures import BookIdentifier, DatedEvent
 from census import read_manifest, read_predictions
-from score import evaluated_fields, field_correct, _prediction_rows
+from score import _prediction_rows, evaluated_fields, field_correct
+
+from citeindex.ingestion.pipelines.book_field_signatures import BookIdentifier, DatedEvent
 
 
 def clue_parts(csl, field):

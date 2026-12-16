@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.18.0 — 2026-12-16
+
+- Expanded the PDF bibliography locator to multi-page roles: front cover, full
+  title page, copyright/imprint/CIP page, colophon, and thesis title plus
+  approval/signature/committee or copyright page (two-page thesis budget),
+  with Chinese, Japanese, Korean, and European-language cues.
+- Fixed CJK and translated-author evidence verification and scoring:
+  family-first/given-first renderings, middle-dot normalisation, split-span
+  bylines, and `cover`/`thesis_title` byline recovery.
+- Strengthened evidence validation for full-width digits/dashes, repair
+  proposal metadata refresh, and scoped `page_scope` version aliases.
+- Added `source_provenance.json`, `locators.json`, and version aliases with MCP
+  resources and **Cite this source** / **About this record** Markdown sections.
+- Updated README, architecture/workflow documentation, and local benchmark
+  reports; 902 tests passing, 6 skipped.
+
 ## v0.17.0 — 2026-11-29
 
 - Added a local **PaddleOCR** OCR backend and made it the `ancient-cjk`

@@ -88,6 +88,27 @@ def find_record(source_id: str, *, exact: bool = False) -> tuple[Path, dict[str,
         if direct.is_dir() and (direct / "csl.json").is_file():
             csl = _read_json(direct / "csl.json") or {}
             return direct, csl
+    # Old record IDs, folders, and public IDs redirect to the current version.
+    # A direct historical folder lookup above still returns that version.
+    from citeindex.ingestion.provenance import resolve_record_alias
+
+    target = resolve_record_alias(str(config().corpus_root), source_id)
+    if isinstance(target, dict):
+        folder_name = target.get("folder")
+        if isinstance(folder_name, str) and folder_name and "/" not in folder_name and "\\" not in folder_name:
+            try:
+                direct = resolve_corpus_child(folder_name)
+            except ValueError:
+                direct = None
+            if direct is not None and direct.is_dir() and (direct / "csl.json").is_file():
+                csl = _read_json(direct / "csl.json") or {}
+                return direct, csl
+        record_id = target.get("record_id")
+        if record_id:
+            for folder in _record_dirs():
+                csl = _read_json(folder / "csl.json") or {}
+                if csl.get("id") == record_id:
+                    return folder, csl
     for folder in _record_dirs():
         csl = _read_json(folder / "csl.json") or {}
         if csl.get("id") == source_id or (not exact and _match(folder, csl, source_id)):
@@ -153,7 +174,8 @@ def library_get(source_id: str) -> dict[str, Any]:
         name: str(folder / name)
         for name in ("csl.json", "csl-export.json", "document.json", "merkle.json",
                      "citation_verification.json", "source.html", "source.media", "ingestion_output.json",
-                     "source_blocks.json", "quotation_locators.json", "pageindex_tree.json", "transcript.json")
+                     "source_blocks.json", "quotation_locators.json", "pageindex_tree.json", "transcript.json",
+                     "source_provenance.json", "locators.json")
         if (folder / name).is_file()
     }
     markdown = config().library_root / f"{folder.name}.md"

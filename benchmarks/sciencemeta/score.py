@@ -109,6 +109,7 @@ def _strip_punctuation(text: str) -> str:
 
 _NAME_PARTS = ("family", "given", "literal", "non-dropping-particle", "dropping-particle", "suffix")
 _NAME_SPLIT = re.compile(r"[\s,.\-]+")
+_NAME_MIDDLE_DOT_RE = re.compile(r"[·・•‧∙⋅]+")
 _CJK_NAME_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 
 
@@ -118,25 +119,51 @@ def _fold_name_text(value: object) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
 
 
-def _name_tokens(name: object) -> frozenset[str]:
-    """Canonical token set for one CSL name (literal, or its component parts)."""
+def _split_name_tokens(text: str) -> frozenset[str]:
+    """Token set for one name, treating middle-dot separators like spaces."""
+    normalised = _NAME_MIDDLE_DOT_RE.sub(" ", text)
+    return frozenset(token for token in _NAME_SPLIT.split(normalised) if token)
+
+
+def _name_variants(name: object) -> list[frozenset[str]]:
+    """Alternative token sets for one CSL name.
+
+    Chinese names are printed family-first without separators, while
+    transliterated Western names in CJK script are printed given-first, often
+    with a middle dot (``威廉·哈维``).  Accept either rendering for a
+    structured CJK name, and treat middle dots as part separators.
+    """
     if isinstance(name, dict):
         literal = _fold_name_text(name.get("literal"))
+        if literal:
+            return [_split_name_tokens(literal)]
         family = _fold_name_text(name.get("family"))
         given = _fold_name_text(name.get("given"))
-        if literal:
-            text = literal
-        elif _CJK_NAME_RE.search(family + given):
-            rest = [
-                _fold_name_text(name.get(part))
-                for part in ("non-dropping-particle", "dropping-particle", "suffix")
-            ]
-            text = " ".join(part for part in (family + given, *rest) if part)
-        else:
-            text = " ".join(_fold_name_text(name.get(part)) for part in _NAME_PARTS)
+        rest = [
+            _fold_name_text(name.get(part))
+            for part in ("non-dropping-particle", "dropping-particle", "suffix")
+        ]
+        if _CJK_NAME_RE.search(family + given):
+            variants: list[frozenset[str]] = []
+            for text in (
+                f"{family}{given}",
+                f"{given}{family}",
+                " ".join(part for part in (family, given, *rest) if part),
+                " ".join(part for part in (family + given, *rest) if part),
+            ):
+                tokens = _split_name_tokens(text)
+                if tokens and tokens not in variants:
+                    variants.append(tokens)
+            return variants or [frozenset()]
+        text = " ".join(_fold_name_text(name.get(part)) for part in _NAME_PARTS)
     else:
         text = _fold_name_text(name)
-    return frozenset(token for token in _NAME_SPLIT.split(text) if token)
+    return [_split_name_tokens(text)]
+
+
+def _name_tokens(name: object) -> frozenset[str]:
+    """Canonical token set for one CSL name (literal, or its component parts)."""
+    return _name_variants(name)[0]
 
 
 def canonical_names(value: object) -> list[frozenset[str]]:
@@ -151,9 +178,16 @@ def canonical_names(value: object) -> list[frozenset[str]]:
 
 def _names_equal(left: object, right: object) -> bool:
     """Equal when both name lists have the same length and aligned token sets."""
-    left_names, right_names = canonical_names(left), canonical_names(right)
-    return len(left_names) == len(right_names) and all(
-        expected == actual for expected, actual in zip(left_names, right_names, strict=True))
+    left_names = left if isinstance(left, list) else [left]
+    right_names = right if isinstance(right, list) else [right]
+    if len(left_names) != len(right_names):
+        return False
+    for expected, actual in zip(left_names, right_names, strict=True):
+        expected_variants = _name_variants(expected)
+        actual_variants = _name_variants(actual)
+        if not any(e == a for e in expected_variants for a in actual_variants):
+            return False
+    return True
 
 
 def _soft(value: object, field: str = "") -> object:

@@ -1,8 +1,12 @@
-from citeindex.ingestion.pipelines.identifiers import (
-    analyze, page_zone, valid_issn, weighted_type, zone_bonus,
-)
-from citeindex.ingestion.pipelines.frontmatter import rank_bibliographic_roles
 from citeindex.ingestion.pipelines.doc_type_judge import judge_document_type
+from citeindex.ingestion.pipelines.frontmatter import rank_bibliographic_roles
+from citeindex.ingestion.pipelines.identifiers import (
+    analyze,
+    page_zone,
+    valid_issn,
+    weighted_type,
+    zone_bonus,
+)
 
 
 def block(page, text):
@@ -39,6 +43,7 @@ def test_header_and_cited_doi():
 
 def test_default_cascade_uses_ranked_late_imprint(monkeypatch):
     from types import SimpleNamespace
+
     from citeindex.ingestion.pipelines import dspy_extract
     from citeindex.ingestion.pipelines.common import enrich_csl_with_citation_cascade
 

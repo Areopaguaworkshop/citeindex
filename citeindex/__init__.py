@@ -13,7 +13,7 @@ CLI:
     citeindex https://example.com/article
 """
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 
 try:
     from dotenv import load_dotenv

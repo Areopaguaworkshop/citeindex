@@ -17,6 +17,7 @@ from .markdown_export import write_library_markdown
 from .models import OUTPUT_MODES, IngestionConfig, IngestionFailure, IngestionLogEntry, PipelineResult
 from .online_enrichment import build_authority_links, enrich_metadata
 from .pipelines.common import parse_author_from_filename, prompt_author_interactively, validate_authors
+from .provenance import build_locators, build_source_provenance, update_record_aliases
 from .registry_fill import canonical_isbn, fill_from_registry, find_identifiers
 from .storage import (
     append_jsonl,
@@ -48,6 +49,8 @@ _MODE_REMOVED_ARTIFACTS: dict[str, tuple[str, ...]] = {
         "pageindex_tree",
         "source_blocks",
         "layout_features",
+        "source_provenance",
+        "locators",
     ),
 }
 
@@ -416,10 +419,30 @@ class CiteIndexIngestionOrchestrator:
                 # section tree: its identity is the file digest and the window.
                 artifacts.pop("merkle_tree", None)
                 artifacts.pop("pageindex_tree", None)
+
+            # Additive human-facing provenance and locator sidecars. They are
+            # derived from the finalized CSL and existing evidence artifacts.
+            folder_name = csl_folder_name(standardized_csl)
+            source_provenance = build_source_provenance(
+                standardized_csl,
+                resource_type=resource_type,
+                input_ref=input_ref,
+                extra=sub_result.extra,
+                original_sha256=original_sha256,
+                document_json=sub_result.document_json,
+            )
+            locators = None
+            if cfg.output_mode != "csl_only":
+                locators = build_locators(
+                    standardized_csl,
+                    artifacts.get("quotation_locators") or [],
+                    folder_name=folder_name,
+                )
+                artifacts["locators"] = locators
+            artifacts["source_provenance"] = source_provenance
             # Only the persistence of an artifact depends on the mode.
             artifacts = apply_output_mode(artifacts, cfg.output_mode)
 
-            folder_name = csl_folder_name(standardized_csl)
             document_path = os.path.join(self.corpus_root, folder_name)
             staging_root = tempfile.mkdtemp(prefix=".citeindex-record-", dir=self.corpus_root)
             cleanup_paths.append(staging_root)
@@ -472,18 +495,24 @@ class CiteIndexIngestionOrchestrator:
             if citation_verification:
                 output["citation_verification"] = citation_verification
             output["online_enrichment"] = online_enrichment
+            if source_provenance.get("record"):
+                output["public_id"] = source_provenance["record"].get("public_id")
+                output["record_locator"] = source_provenance["record"].get("locator")
+            if cfg.output_mode != "csl_only":
+                output["source_provenance_path"] = os.path.join(document_path, "source_provenance.json")
+                if locators is not None:
+                    output["locators_path"] = os.path.join(document_path, "locators.json")
 
             rendered_citation = None
-            if resource_type in {"digital_pdf", "scanned_pdf"}:
-                from ..citation_style import format_bibliography
-                from .csl import export_csl
+            from ..citation_style import format_bibliography
+            from .csl import export_csl
 
-                render_item = export_csl(standardized_csl)
-                render_item.pop("custom", None)
-                rendered_citation, _ = format_bibliography([render_item], cfg.citation_style)
-                if not rendered_citation or rendered_citation.startswith("Error"):
-                    rendered_citation = None
-                    output["citation_render_warning"] = "CSL rendering unavailable; used deterministic fallback"
+            render_item = export_csl(standardized_csl)
+            render_item.pop("custom", None)
+            rendered_citation, _ = format_bibliography([render_item], cfg.citation_style)
+            if not rendered_citation or rendered_citation.startswith("Error"):
+                rendered_citation = None
+                output["citation_render_warning"] = "CSL rendering unavailable; used deterministic fallback"
 
             if cfg.output_mode == "full":
                 output["library_md_path"] = write_library_markdown(
@@ -495,6 +524,9 @@ class CiteIndexIngestionOrchestrator:
                     verification_status=citation_verification["status"] if citation_verification else None,
                     rendered_citation=rendered_citation,
                     authority_links=authority_links,
+                    source_provenance=source_provenance,
+                    locators=locators,
+                    verification_report=citation_verification,
                     staged_path=os.path.join(staging_root, "library.md"),
                 )
             write_json(os.path.join(staged_document, "ingestion_output.json"), output)
@@ -508,6 +540,10 @@ class CiteIndexIngestionOrchestrator:
                 if os.path.lexists(os.path.join(staging_root, "previous-record")):
                     cleanup_paths.remove(staging_root)
                 raise
+            try:
+                update_record_aliases(self.corpus_root, standardized_csl, source_provenance, folder_name)
+            except Exception:
+                logger.warning("Failed to update record alias map; ingestion preserved", exc_info=True)
             cleanup_temporary_outputs()
             return output
         except Exception as e:
@@ -576,9 +612,20 @@ class CiteIndexIngestionOrchestrator:
                 raise ValueError("repair requires a reason identifying the host source")
             if remove:
                 repaired.pop(field)
-                for key in ("_field_status", "_field_evidence"):
-                    if key in repaired:
-                        repaired[key] = {name: detail for name, detail in repaired[key].items() if name != field}
+                for key in (
+                    "_field_status", "_field_evidence", "_field_confidence",
+                    "_field_confidence_reasons", "_field_drops", "_field_source",
+                ):
+                    if isinstance(repaired.get(key), dict):
+                        repaired[key] = {
+                            name: detail for name, detail in repaired[key].items()
+                            if name != field
+                        }
+                if isinstance(repaired.get("_review_queue"), list):
+                    repaired["_review_queue"] = [
+                        item for item in repaired["_review_queue"]
+                        if not isinstance(item, dict) or item.get("field") != field
+                    ]
                 applied.append(proposal)
                 continue
             repaired[field] = value
@@ -589,6 +636,27 @@ class CiteIndexIngestionOrchestrator:
             repaired["_field_evidence"][field] = {"quote": quote, "locator": locator}
             if locator.get("block_id"):
                 repaired["_field_evidence"][field]["block_id"] = locator["block_id"]
+            # A source-supported repair is no longer a review-queue member; keep
+            # the persisted review metadata consistent with the repaired value.
+            if isinstance(repaired.get("_field_confidence"), dict):
+                repaired["_field_confidence"] = {
+                    **repaired["_field_confidence"], field: 1.0,
+                }
+            if isinstance(repaired.get("_field_confidence_reasons"), dict):
+                repaired["_field_confidence_reasons"] = {
+                    **repaired["_field_confidence_reasons"],
+                    field: "source-supported repair",
+                }
+            if isinstance(repaired.get("_field_drops"), dict):
+                repaired["_field_drops"] = {
+                    name: detail for name, detail in repaired["_field_drops"].items()
+                    if name != field
+                }
+            if isinstance(repaired.get("_review_queue"), list):
+                repaired["_review_queue"] = [
+                    item for item in repaired["_review_queue"]
+                    if not isinstance(item, dict) or item.get("field") != field
+                ]
             applied.append(proposal)
         sub_result.extra["citation_repair"] = {"source_sha256": digest.hexdigest(), "applied": applied}
         return repaired

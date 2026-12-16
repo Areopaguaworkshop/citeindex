@@ -77,6 +77,8 @@ def citeindex_info() -> dict[str, Any]:
                       "citeindex://corpus/{source_id}/manifest",
                       "citeindex://corpus/{source_id}/verification",
                       "citeindex://corpus/{source_id}/quotations",
+                      "citeindex://corpus/{source_id}/locators",
+                      "citeindex://corpus/{source_id}/provenance",
                       "citeindex://skills/{name}"],
         "skills": skills.list_skills(),
         "capabilities": {"url_ingest": cfg.allow_write, "file_ingest": cfg.allow_write and bool(cfg.input_roots), "jobs": True},
@@ -319,6 +321,22 @@ def corpus_quotations_resource(source_id: str) -> str:
     folder, _ = library.find_record(source_id, exact=True)
     path = folder / "quotation_locators.json"
     return path.read_text(encoding="utf-8") if path.is_file() and not path.is_symlink() else "[]"
+
+
+@mcp.resource("citeindex://corpus/{source_id}/locators")
+def corpus_locators_resource(source_id: str) -> str:
+    """Return slug-first record, paragraph, and quote locators."""
+    folder, _ = library.find_record(source_id, exact=True)
+    path = folder / "locators.json"
+    return path.read_text(encoding="utf-8") if path.is_file() and not path.is_symlink() else "{}"
+
+
+@mcp.resource("citeindex://corpus/{source_id}/provenance")
+def corpus_provenance_resource(source_id: str) -> str:
+    """Return the digital-surrogate provenance and version record."""
+    folder, _ = library.find_record(source_id, exact=True)
+    path = folder / "source_provenance.json"
+    return path.read_text(encoding="utf-8") if path.is_file() and not path.is_symlink() else "{}"
 
 
 @mcp.prompt(name="cite-this-source")

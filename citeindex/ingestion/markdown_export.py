@@ -413,6 +413,288 @@ def _authority_links_line(authority_links: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Human-facing citation and provenance sections
+# ---------------------------------------------------------------------------
+
+_VERIFIED_FIELD_STATES = frozenset({
+    "source-supported", "observed", "registry-sourced", "registry-corrected", "verified",
+})
+
+
+def _format_date_parts(value: Any) -> str:
+    if isinstance(value, dict):
+        parts = (value.get("date-parts") or [[]])[0]
+        if isinstance(parts, list) and parts:
+            return "-".join(f"{int(part):02d}" if index else str(part) for index, part in enumerate(parts[:3]))
+    if isinstance(value, str):
+        return value
+    return ""
+
+
+def _escape_md_text(value: Any, limit: int = 140) -> str:
+    text = " ".join(str(value or "").split()).replace("|", "\\|")
+    if limit and len(text) > limit:
+        text = text[: max(0, limit - 1)].rstrip() + "…"
+    return text
+
+
+def _format_field_value(field: str, value: Any) -> str:
+    if value is None:
+        return ""
+    if field in {"author", "editor", "translator", "host", "interviewer", "director", "producer"} and isinstance(value, list):
+        names = []
+        for person in value:
+            if isinstance(person, dict):
+                if person.get("literal"):
+                    names.append(str(person["literal"]))
+                else:
+                    names.append(" ".join(str(person[k]) for k in ("given", "family") if person.get(k)))
+            elif person:
+                names.append(str(person))
+        return "; ".join(name for name in names if name)
+    if field in {"issued", "accessed", "event-date", "original-date"}:
+        return _format_date_parts(value)
+    if isinstance(value, (list, dict)):
+        import json
+
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return str(value)
+
+
+def _format_locator(locator: Any) -> str:
+    if not isinstance(locator, dict):
+        return ""
+    bits: list[str] = []
+    if locator.get("printed_page_label") not in (None, ""):
+        bits.append(f"page {locator['printed_page_label']}")
+    elif isinstance(locator.get("physical_page_index"), int):
+        bits.append(f"page {locator['physical_page_index'] + 1}")
+    if locator.get("section_index") is not None:
+        bits.append(f"section {locator['section_index']}")
+    if locator.get("paragraph_id"):
+        bits.append(f"paragraph {locator['paragraph_id']}")
+    if locator.get("segment_id"):
+        bits.append(f"segment {locator['segment_id']}")
+    if locator.get("block_id"):
+        bits.append(f"block `{locator['block_id']}`")
+    if locator.get("metadata_key"):
+        bits.append(f"metadata `{locator['metadata_key']}`")
+    if locator.get("char_start") is not None and locator.get("char_end") is not None:
+        bits.append(f"chars {locator['char_start']}-{locator['char_end']}")
+    return ", ".join(bits)
+
+
+def _format_evidence(evidence: Any) -> str:
+    if not isinstance(evidence, dict):
+        return ""
+    quote = evidence.get("quote")
+    if not quote and isinstance(evidence.get("spans"), list):
+        quote = " ".join(str(span.get("quote", "")) for span in evidence["spans"] if isinstance(span, dict))
+    locator = evidence.get("locator")
+    if not isinstance(locator, dict) and isinstance(evidence.get("spans"), list) and evidence["spans"]:
+        first = evidence["spans"][0]
+        if isinstance(first, dict):
+            locator = first.get("locator")
+    parts = []
+    if quote:
+        parts.append(f"“{_escape_md_text(quote, 140)}”")
+    locator_text = _format_locator(locator)
+    if locator_text:
+        parts.append(f"({locator_text})")
+    return " ".join(parts)
+
+
+def _build_cite_this_section(
+    csl: dict[str, Any],
+    rendered_citation: str | None,
+    provenance: dict[str, Any] | None,
+    locators: dict[str, Any] | None,
+) -> str:
+    from .provenance import public_id, public_slug, record_locator
+
+    folder = csl_folder_name(csl)
+    if isinstance(locators, dict):
+        locator_record = locators.get("record") if isinstance(locators.get("record"), dict) else {}
+        manifest = locator_record.get("locator_manifest")
+        if isinstance(manifest, str) and manifest.startswith("corpus/") and manifest.endswith("/locators.json"):
+            folder = manifest[len("corpus/"):-len("/locators.json")]
+    slug = public_slug(csl)
+    pid = public_id(csl, slug)
+    locator = record_locator(csl, slug)
+    provenance = provenance or {}
+    record = provenance.get("record") if isinstance(provenance.get("record"), dict) else {}
+    version = provenance.get("version") if isinstance(provenance.get("version"), dict) else {}
+    consultation = provenance.get("consultation") if isinstance(provenance.get("consultation"), dict) else {}
+
+    citation = rendered_citation or _format_inline_citation(csl)
+    consulted_url = consultation.get("consulted_url") or csl.get("URL")
+    source_file = consultation.get("source_file")
+    if consulted_url:
+        consulted = f"<{consulted_url}>"
+        if consultation.get("requested_url") and consultation.get("requested_url") != consulted_url:
+            consulted += f" (requested <{consultation['requested_url']}>)"
+    elif source_file:
+        consulted = f"local file `{source_file}`"
+    else:
+        consulted = "not recorded"
+    accessed = consultation.get("accessed") or _format_date_parts(csl.get("accessed")) or (
+        str(csl.get("ingestion_timestamp") or "")[:10] or "not recorded"
+    )
+    snapshot = (
+        consultation.get("snapshot_sha256")
+        or version.get("source_sha256")
+        or csl.get("source_sha256")
+        or "not recorded"
+    )
+    version_id = version.get("version_id") or str(csl.get("content_hash") or csl.get("id") or "")[:12] or "not recorded"
+    lines = [
+        "## Cite this source",
+        "",
+        citation,
+        "",
+        f"- **Public locator:** `{record.get('locator') or locator}` (slug `{record.get('slug') or slug}`, ID `{record.get('public_id') or pid}`)",
+        f"- **Consulted resource:** {consulted}",
+        f"- **Accessed:** {accessed}" + (
+            f" ({consultation.get('accessed_basis')})"
+            if consultation.get("accessed_basis") and consultation.get("accessed_basis") != "observed" else ""
+        ),
+        f"- **Version:** `{version_id}` · snapshot SHA-256 `{snapshot}`",
+    ]
+    if consultation.get("archive_url"):
+        lines.append(f"- **Archive URL:** <{consultation['archive_url']}>")
+    quote_count = len(locators.get("quotes", [])) if isinstance(locators, dict) else 0
+    paragraph_count = len(locators.get("paragraphs", [])) if isinstance(locators, dict) else 0
+    lines.append(
+        f"- **Locator manifest:** [locators.json](../corpus/{folder}/locators.json) "
+        f"({quote_count} quote, {paragraph_count} paragraph locators)"
+    )
+    lines.append(f"- **Provenance:** [source_provenance.json](../corpus/{folder}/source_provenance.json)")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _build_about_section(
+    csl: dict[str, Any],
+    provenance: dict[str, Any] | None,
+    verification_report: dict[str, Any] | None,
+    locators: dict[str, Any] | None = None,
+) -> str:
+    folder = csl_folder_name(csl)
+    if isinstance(locators, dict):
+        locator_record = locators.get("record") if isinstance(locators.get("record"), dict) else {}
+        manifest = locator_record.get("locator_manifest")
+        if isinstance(manifest, str) and manifest.startswith("corpus/") and manifest.endswith("/locators.json"):
+            folder = manifest[len("corpus/"):-len("/locators.json")]
+    provenance = provenance or {}
+    version = provenance.get("version") if isinstance(provenance.get("version"), dict) else {}
+    consultation = provenance.get("consultation") if isinstance(provenance.get("consultation"), dict) else {}
+    repairs = provenance.get("repairs") if isinstance(provenance.get("repairs"), dict) else {}
+    applied_repairs = repairs.get("applied") if isinstance(repairs.get("applied"), list) else []
+
+    field_status = csl.get("_field_status") if isinstance(csl.get("_field_status"), dict) else {}
+    field_evidence = csl.get("_field_evidence") if isinstance(csl.get("_field_evidence"), dict) else {}
+    review_queue = csl.get("_review_queue") if isinstance(csl.get("_review_queue"), list) else []
+    conflicts = csl.get("_field_conflicts") if isinstance(csl.get("_field_conflicts"), dict) else {}
+
+    lines = ["## About this record", ""]
+    if csl.get("id"):
+        lines.append(f"- **Record ID:** `{csl.get('id')}`")
+    if csl.get("_citation_status"):
+        lines.append(f"- **Citation status:** `{csl['_citation_status']}`")
+    if csl.get("ingestion_timestamp") or version.get("ingested_at"):
+        lines.append(f"- **Ingested:** {version.get('ingested_at') or csl.get('ingestion_timestamp')}")
+    if consultation.get("accessed"):
+        lines.append(
+            f"- **Accessed:** {consultation.get('accessed')} ({consultation.get('accessed_basis', 'observed')})"
+        )
+    if version.get("content_hash") or csl.get("content_hash"):
+        lines.append(f"- **Content hash:** `{version.get('content_hash') or csl.get('content_hash')}`")
+    if version.get("merkle_root") or csl.get("merkle_root"):
+        lines.append(f"- **Merkle root:** `{version.get('merkle_root') or csl.get('merkle_root')}`")
+    if consultation.get("snapshot_sha256"):
+        lines.append(
+            f"- **Source snapshot:** SHA-256 `{consultation['snapshot_sha256']}`"
+            + (f" ({consultation['snapshot_artifact']})" if consultation.get("snapshot_artifact") else "")
+        )
+    extraction = consultation.get("extraction") if isinstance(consultation.get("extraction"), dict) else {}
+    if extraction:
+        detail = ", ".join(f"{key}={value}" for key, value in extraction.items() if value is not None)
+        lines.append(f"- **Extraction:** {detail}")
+    if repairs.get("source_sha256"):
+        lines.append(f"- **Repair source SHA-256:** `{repairs['source_sha256']}`")
+    lines.append(f"- **Run summary:** [ingestion_output.json](../corpus/{folder}/ingestion_output.json)")
+    lines.append("")
+
+    fields = list(dict.fromkeys([*field_status.keys(), *field_evidence.keys()]))
+    present_fields = [field for field in fields if csl.get(field) is not None or field in field_evidence]
+    if present_fields:
+        lines.extend([
+            "### Field status and evidence",
+            "",
+            "| Field | Value | Status | Evidence |",
+            "| --- | --- | --- | --- |",
+        ])
+        for field in present_fields:
+            value = _escape_md_text(_format_field_value(field, csl.get(field)), 100)
+            state = field_status.get(field)
+            if state is None and field_evidence.get(field) is not None:
+                state = "source-supported"
+            status = _escape_md_text(state or "unknown", 40)
+            evidence = _escape_md_text(_format_evidence(field_evidence.get(field)), 240)
+            lines.append(f"| `{field}` | {value} | `{status}` | {evidence} |")
+        lines.append("")
+
+    missing = [field for field, state in field_status.items() if state == "missing"]
+    if missing:
+        lines.append("- **Missing fields:** " + ", ".join(f"`{field}`" for field in missing))
+    flagged = [
+        field for field, state in field_status.items()
+        if csl.get(field) is not None and state not in _VERIFIED_FIELD_STATES
+    ]
+    if flagged:
+        lines.append(
+            "- **Needs review:** " + ", ".join(f"`{field}` ({field_status.get(field)})" for field in flagged)
+        )
+    if review_queue:
+        queue = "; ".join(
+            f"`{entry.get('field', '?')}`" + (f" — {entry.get('reason')}" if entry.get("reason") else "")
+            for entry in review_queue if isinstance(entry, dict)
+        )
+        if queue:
+            lines.append(f"- **Review queue:** {queue}")
+    if conflicts:
+        lines.append("- **Field conflicts:** " + ", ".join(f"`{field}`" for field in conflicts))
+    if csl.get("_citation_status") in {"source-supported", "verified"} and flagged:
+        lines.append(
+            f"- ⚠ **Contradiction:** overall citation status is `{csl['_citation_status']}` "
+            f"but {', '.join(f'`{field}`' for field in flagged)} not source-supported."
+        )
+
+    if isinstance(verification_report, dict):
+        lines.append(
+            "- **Verification run:** status={status}; corrections={corrections}; needs-review={needs_review}".format(
+                status=verification_report.get("status"),
+                corrections=len(verification_report.get("corrections") or []),
+                needs_review=len(verification_report.get("needs_review") or []),
+            )
+        )
+    if applied_repairs:
+        lines.append(f"- **Applied citation repairs:** {len(applied_repairs)}")
+        for repair in applied_repairs:
+            if not isinstance(repair, dict):
+                continue
+            field = repair.get("field", "?")
+            old = _escape_md_text(_format_field_value(field, repair.get("old_value")), 60)
+            new = _escape_md_text(_format_field_value(field, repair.get("proposed_value")), 60)
+            reason = _escape_md_text(repair.get("reason"), 100)
+            lines.append(f"  - `{field}`: {old or '∅'} → {new or '∅'}" + (f" ({reason})" if reason else ""))
+    else:
+        lines.append("- **Applied citation repairs:** none recorded")
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -425,6 +707,9 @@ def generate_library_markdown(
     verification_status: str | None = None,
     rendered_citation: str | None = None,
     authority_links: dict[str, Any] | None = None,
+    source_provenance: dict[str, Any] | None = None,
+    locators: dict[str, Any] | None = None,
+    verification_report: dict[str, Any] | None = None,
 ) -> str:
     """Generate a complete Markdown string for the library file."""
     parts: list[str] = []
@@ -441,6 +726,10 @@ def generate_library_markdown(
     if authority_links:
         parts.append(_authority_links_line(authority_links))
         parts.append("")
+
+    # 2a. Human-facing citation and provenance sections
+    parts.append(_build_cite_this_section(csl_json, rendered_citation, source_provenance, locators))
+    parts.append(_build_about_section(csl_json, source_provenance, verification_report, locators))
 
     # 3. Body (per resource type)
     footnotes: list[dict[str, Any]] = []
@@ -474,6 +763,9 @@ def write_library_markdown(
     verification_status: str | None = None,
     rendered_citation: str | None = None,
     authority_links: dict[str, Any] | None = None,
+    source_provenance: dict[str, Any] | None = None,
+    locators: dict[str, Any] | None = None,
+    verification_report: dict[str, Any] | None = None,
     *,
     staged_path: str | None = None,
 ) -> str:
@@ -500,6 +792,9 @@ def write_library_markdown(
         verification_status=verification_status,
         rendered_citation=rendered_citation,
         authority_links=authority_links,
+        source_provenance=source_provenance,
+        locators=locators,
+        verification_report=verification_report,
     )
 
     with open(staged_path or md_path, "w", encoding="utf-8") as f:

@@ -98,6 +98,24 @@ def test_cjk_literal_equals_family_given_split():
     assert field_correct(row, split, "author", "soft") is True
 
 
+def test_cjk_transliterated_name_accepts_given_first_and_middle_dots():
+    row = gold_row({"type": "book", "author": [{"literal": "威廉・哈维"}]})
+    structured = prediction({"author": [{"family": "哈维", "given": "威廉"}]})
+    literal = prediction({"author": [{"literal": "威廉·哈维"}]})
+    assert field_correct(row, structured, "author", "strict") is True
+    assert field_correct(row, structured, "author", "soft") is True
+    assert field_correct(row, literal, "author", "strict") is True
+    assert field_correct(row, literal, "author", "soft") is True
+
+
+def test_cjk_middle_dot_spacing_is_ignored_in_name_tokens():
+    row = gold_row({"type": "book",
+                    "author": [{"literal": "托马斯・R. 比莱茨基"}]})
+    candidate = prediction({"author": [{"literal": "托马斯·R.比莱茨基"}]})
+    assert field_correct(row, candidate, "author", "strict") is True
+    assert field_correct(row, candidate, "author", "soft") is True
+
+
 def test_name_folding_ignores_case_and_diacritics():
     row = gold_row({"type": "book", "author": [{"literal": "JAY ABRAMSON"}]})
     lowercase = prediction({"author": [{"family": "Abramson", "given": "Jay"}]})

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pymupdf
 
+from benchmarks.sciencemeta.score import evaluated_fields, field_correct, record_correct
 from citeindex.ingestion.pipelines.dspy_extract import _edition_conflict, build_source_blocks
 from citeindex.ingestion.pipelines.pdf_recovery import recover
-from benchmarks.sciencemeta.score import evaluated_fields, field_correct, record_correct
 
 
 def replay(root, destination):

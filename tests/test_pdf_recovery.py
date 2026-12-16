@@ -181,6 +181,21 @@ def test_cjk_structured_byline_and_split_spans():
     assert recovered and recovered["quote"] == "于永玉\u3000吴亚铃"
 
 
+def test_cjk_transliterated_given_family_name_is_supported():
+    blocks = [{"id": "b", "physical_page_index": 0,
+               "text": "[英] 威廉·哈维 著 田洺 译"}]
+    names = [{"family": "哈维", "given": "威廉"}]
+    evidence, reason = evaluate_block_evidence(
+        "author", names, {"block_id": "b", "quote": "威廉·哈维 著"}, blocks)
+    assert reason is None and evidence and evidence["quote"] == "威廉·哈维 著"
+
+    blocks_middle_dot = [{"id": "b", "physical_page_index": 0,
+                          "text": "威廉・哈维 著"}]
+    evidence, reason = evaluate_block_evidence(
+        "author", names, {"block_id": "b", "quote": "威廉・哈维 著"}, blocks_middle_dot)
+    assert reason is None and evidence
+
+
 def test_pdf_byline_locator_roles():
     from citeindex.ingestion.pipelines.dspy_extract import _is_byline_page
 

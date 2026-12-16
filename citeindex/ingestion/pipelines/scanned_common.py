@@ -212,7 +212,7 @@ def build_scanned_pipeline_result(
         source_id=source_id,
         title=initial_title,
         csl_type=doc_type_to_csl_type(doc_type),
-        extra={"genre": source_type, "_extraction_backend": backend_name},
+        extra={"_extraction_backend": backend_name},
     )
     for key, value in extracted_csl.items():
         if key == "id":

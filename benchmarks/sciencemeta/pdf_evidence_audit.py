@@ -7,7 +7,6 @@ from collections import Counter
 from pathlib import Path
 
 import pymupdf
-
 from score import evaluated_fields, field_correct, record_correct
 
 

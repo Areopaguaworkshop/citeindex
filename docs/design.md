@@ -38,7 +38,18 @@ structured failure (`error_code`, `next_action`) instead.
 - `corpus/<doc-id>/` — `csl.json` (+ `csl-export.json`), `document.json`,
   `source_blocks.json`, `merkle.json`, `online_enrichment.json`,
   `ingestion_output.json`.
-- `library/<doc-id>.md` — human-readable record with the bibliography entry.
+- `corpus/<doc-id>/source_provenance.json` — additive digital-surrogate layer:
+  consulted URL/file, access date, snapshot SHA-256, archive URL, extraction
+  method, applied repairs, and field verification status. Internal pipeline
+  labels such as `digital_pdf` are not written to CSL `genre`.
+- `corpus/<doc-id>/locators.json` — slug-first record IDs plus paragraph and
+  quotation permalinks derived from `quotation_locators.json`.
+- `corpus/record_aliases.json` — version/alias map redirecting old record IDs,
+  folders, public IDs, and slugs to the current ingestion.
+- `library/<doc-id>.md` — human-readable record with the bibliography entry,
+  a **Cite this source** block (CSL via citeproc, URL, access date, version,
+  snapshot digest), and an **About this record** section from field evidence,
+  field status, repairs, run summary, and Merkle metadata.
 - `logs/<source>_<timestamp>.json` — per-run log.
 
 The corpus root defaults to `corpus/` and is set with `--corpus-root`.

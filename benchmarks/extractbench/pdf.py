@@ -1,7 +1,7 @@
 """Read physical pages and verify quote locations in the CiteIndex environment."""
-from contextlib import redirect_stdout
 import json
 import sys
+from contextlib import redirect_stdout
 
 with redirect_stdout(sys.stderr):
     import pymupdf

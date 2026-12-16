@@ -260,7 +260,7 @@ def test_hybrid_uses_specialized_signatures_and_recovers_ranked_imprint(monkeypa
     ):
         signatures = []
 
-        def predict(selected_signature):
+        def predict(selected_signature, kind=kind, signatures=signatures):
             if selected_signature is dspy_extract.LocateBibliographicPages:
                 return lambda **kwargs: _locate(kind, [(1, TITLE)])
             signatures.append(selected_signature)
