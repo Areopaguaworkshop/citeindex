@@ -239,6 +239,10 @@ def main() -> None:
                         help="Enrich PDF metadata from registries (development opt-in; release benchmark pending)")
     parser.add_argument("--zone-ranking", action=argparse.BooleanOptionalAction, default=True,
                         help="Order prompt blocks by zone before extraction (disable to A/B the ranking)")
+    parser.add_argument("--modern-pdf-routing", action="store_true",
+                        help="Use experimental, evidence-first PDF category routing")
+    parser.add_argument("--compare-pdf-titles", action="store_true",
+                        help="Try the experimental evidence-backed PDF title comparison")
     parser.add_argument("--evidence-window", choices=("locator", "range", "hybrid"), default="hybrid",
                         help="hybrid: use Python for clear cases and the LLM locator otherwise; locator: always use the LLM; range: extract every block in --citation-pages")
     parser.add_argument("--review-threshold", type=float, default=0.80,
@@ -395,6 +399,8 @@ def main() -> None:
             review_threshold=args.review_threshold,
             evidence_window=args.evidence_window,
             zone_ranking=args.zone_ranking,
+            compare_pdf_titles=args.compare_pdf_titles,
+            modern_pdf_routing=args.modern_pdf_routing,
             online_enrich=args.online_enrich,
             online_enrich_providers=tuple(p.strip() for p in args.online_enrich_providers.split(",")),
             online_enrich_min_score=args.online_enrich_min_score,

@@ -230,6 +230,46 @@ class LocateBibliographicPages(dspy.Signature):
     selected_pages: list[dict[str, Any]] = dspy.OutputField()
 
 
+class LocateModernBibliographicPages(dspy.Signature):
+    """Resolve the citation target jointly from competing type and page hypotheses.
+    Read the original multilingual page blocks. Page numbers are physical PDF
+    positions. Classify the supplied work, not works cited or reviewed.
+    A whole edited volume is book; a separately supplied contribution is chapter.
+    A journal book review is article-journal. An individual conference contribution
+    is paper-conference. A complete proceedings volume is book. A report is report; a standard is
+    report with its standard number and issuing body; a whole issue or gazette is
+    document with masthead, date and contents. Length is a soft prior only.
+
+    The hypotheses input carries Python scores and candidate pages. Treat them as
+    hypotheses, not answers. Compare the page previews and nearby evidence. If
+    the leading hypotheses disagree, identify the citation target and quote exact
+    supporting spans. Exclude references, bibliographies, adverts, library labels
+    and repository banners from host evidence unless corroborated. For a thesis
+    select at most TWO primary pages: title page plus approval/signature or
+    copyright. For articles select the article header/footer. For a book select
+    title page, imprint/copyright and optional distinct cover/colophon. For a
+    report or standard select the title/masthead and imprint; for an issue or
+    gazette select the masthead, date and contents. For each selected page return
+    page (1-based), role, block_id and an exact quote establishing its role.
+    Give type_evidence as block_id/quote spans. Return unknown if evidence is
+    insufficient. Set uncertain true when competing targets cannot be resolved
+    from the supplied pages.
+    """
+    page_blocks: list[dict[str, Any]] = dspy.InputField()
+    type_hint: str = dspy.InputField(desc="Weak heuristic hint; not evidence.")
+    type_override: str = dspy.InputField(desc="Explicit user choice, if supplied. Use it when compatible with evidence; otherwise return unknown.")
+    hypotheses: list[dict[str, Any]] = dspy.InputField(
+        desc="Competing document types, heuristic scores, candidate pages and evidence.")
+    scope: dict[str, Any] = dspy.InputField(
+        desc="Detected file scope, page-number continuity and multiple-opening signals.")
+    reread: bool = dspy.InputField(desc="True only for the single targeted reread.")
+    document_type: str = dspy.OutputField()
+    type_evidence: list[dict[str, str]] = dspy.OutputField()
+    selected_pages: list[dict[str, Any]] = dspy.OutputField()
+    uncertain: bool = dspy.OutputField()
+    decision_reason: str = dspy.OutputField()
+
+
 def _pages_from_blocks(blocks):
     """Group blocks into frontmatter-style page dicts {"page": 1-based, "text"}."""
     pages: list[dict[str, Any]] = []
@@ -287,7 +327,7 @@ def _unique_role_page(rankings, role, threshold):
     return best["page"], None
 
 
-def _python_locator_pages(rankings, judgement):
+def _python_locator_pages(rankings, judgement, *, modern=False):
     """Return high-confidence role/page pairs, or an explicit fallback reason.
 
     Books select the required title page and imprint/copyright page, then add a
@@ -299,7 +339,8 @@ def _python_locator_pages(rankings, judgement):
     doc_kind = judgement.get("type")
     if confidence < 0.9:
         return {}, "uncertain_document_type"
-    if doc_kind not in {"book", "paper", "thesis"}:
+    allowed = {"book", "paper", "thesis"} | ({"chapter", "report", "standard", "issue", "paper-conference"} if modern else set())
+    if doc_kind not in allowed:
         return {}, "document_type_requires_review"
     thresholds = {"title_page": 9, "imprint": 6, "article_header": 7}
     selected = {}
@@ -307,7 +348,64 @@ def _python_locator_pages(rankings, judgement):
         page, reason = _unique_role_page(rankings, "article_header", thresholds["article_header"])
         if page is None:
             return {}, reason
-        return {"article_header": page}, None
+        selected = {"article_header": page}
+        if modern:
+            title_page, _ = _unique_role_page(rankings, "title_page", 7)
+            if title_page is not None and title_page != page:
+                selected["title_page"] = title_page
+        if len(selected) > 1:
+            return dict(sorted(selected.items(), key=lambda item: item[1])), None
+        return selected, None
+    if doc_kind == "paper-conference":
+        for role, threshold in (("article_header", 7), ("chapter_opening", 8), ("title_page", 9)):
+            page, reason = _unique_role_page(rankings, role, threshold)
+            if page is not None:
+                return {role: page}, None
+            if reason and reason.startswith("competing_"):
+                return {}, reason
+        return {}, "weak_conference_opening_evidence"
+    if doc_kind == "chapter":
+        page, reason = _unique_role_page(rankings, "chapter_opening", 8)
+        if page is None:
+            return {}, reason
+        selected["chapter_opening"] = page
+        imprint, _ = _unique_role_page(rankings, "imprint", thresholds["imprint"])
+        if imprint is not None and imprint != page:
+            selected["imprint"] = imprint
+        return dict(sorted(selected.items(), key=lambda item: item[1])), None
+    if doc_kind in {"report", "standard"}:
+        page, reason = _unique_role_page(rankings, "title_page", thresholds["title_page"])
+        if page is None:
+            cover_page, _ = _unique_role_page(rankings, "cover", 12)
+            if cover_page is None:
+                return {}, reason
+            selected["cover"] = cover_page
+            page = cover_page
+        else:
+            selected["title_page"] = page
+        imprint, _ = _unique_role_page(rankings, "imprint", thresholds["imprint"])
+        if imprint is not None and imprint != page:
+            selected["imprint"] = imprint
+        colophon, _ = _unique_role_page(rankings, "colophon", 10)
+        if colophon is not None and colophon not in selected.values():
+            selected["colophon"] = colophon
+        return dict(sorted(selected.items(), key=lambda item: item[1])), None
+    if doc_kind == "issue":
+        page, reason = _unique_role_page(rankings, "title_page", thresholds["title_page"])
+        if page is None:
+            page, _ = _unique_role_page(rankings, "cover", 12)
+            if page is None:
+                return {}, reason
+            selected["cover"] = page
+        else:
+            selected["title_page"] = page
+        imprint, _ = _unique_role_page(rankings, "imprint", thresholds["imprint"])
+        if imprint is not None and imprint != page:
+            selected["imprint"] = imprint
+        contents, _ = _unique_role_page(rankings, "contents", 10)
+        if contents is not None and contents not in selected.values():
+            selected["contents"] = contents
+        return dict(sorted(selected.items(), key=lambda item: item[1])), None
     page, reason = _unique_role_page(rankings, "title_page", thresholds["title_page"])
     if page is None and doc_kind == "thesis":
         page, alt_reason = _unique_role_page(rankings, "thesis_title", 10)
@@ -395,6 +493,79 @@ def _normalise_selected_pages(items, document_type):
         chosen = ordered[:2]
     return sorted(chosen, key=lambda item: item.get("page") or 0)
 
+def _filter_modern_rankings(rankings, blocks, scope_info):
+    """Remove reference/ownership/repository pages from misleading page roles."""
+    from .identifiers import analyze, ownership_label, reference_page, repository_banner
+
+    excluded_all = set()
+    bad_title = set()
+    for page in _pages_from_blocks(blocks):
+        text = page["text"]
+        page_no = page["page"]
+        if reference_page(text):
+            excluded_all.add(page_no)
+            continue
+        if ownership_label(text):
+            bad_title.add(page_no)
+            continue
+        if repository_banner(text):
+            signals = analyze(text)["signals"]
+            if not ({"ISBN", "CIP", "publisher"} & signals.keys()):
+                page_items = [b for b in blocks
+                              if isinstance(b, dict) and b.get("physical_page_index") == page_no - 1
+                              and isinstance(b.get("text"), str)]
+                sizes = sorted(float(b.get("max_font_size") or 0) for b in page_items)
+                median_size = sizes[len(sizes) // 2] if sizes else 0.0
+                prominent = bool(median_size and any(
+                    float(b.get("max_font_size") or 0) >= 1.4 * median_size
+                    and 2 <= len(b["text"].split()) <= 30 for b in page_items))
+                if not prominent:
+                    bad_title.add(page_no)
+    filtered = {}
+    for role, rows in rankings.items():
+        kept = []
+        for row in rows:
+            page = row.get("page")
+            if page in excluded_all:
+                continue
+            if page in bad_title and role in {"title_page", "cover", "article_header", "chapter_opening"}:
+                continue
+            kept.append(row)
+        filtered[role] = kept
+    return filtered
+
+
+def _modern_hypotheses(judgement, rankings):
+    """Turn deterministic scores and page rankings into explicit locator hypotheses."""
+    role_map = {
+        "book": ("title_page", "imprint"),
+        "paper": ("article_header",),
+        "paper-conference": ("article_header", "chapter_opening", "title_page"),
+        "chapter": ("chapter_opening", "imprint"),
+        "thesis": ("title_page", "thesis_approval", "thesis_copyright", "imprint"),
+        "report": ("title_page", "cover", "imprint"),
+        "standard": ("title_page", "cover", "imprint"),
+        "issue": ("cover", "title_page", "imprint", "contents"),
+    }
+    csl_map = {"paper": "article-journal", "standard": "report", "issue": "document"}
+    scores = judgement.get("type_scores") or {}
+    ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    if not ordered and judgement.get("type"):
+        ordered = [(judgement["type"], judgement.get("confidence", 0))]
+    hypotheses = []
+    for kind, score in ordered[:3]:
+        pages = []
+        for role in role_map.get(kind, ("title_page", "imprint")):
+            pages.extend(row["page"] for row in rankings.get(role, [])[:2])
+        hypotheses.append({
+            "type": csl_map.get(kind, kind),
+            "category": kind,
+            "score": score,
+            "pages": list(dict.fromkeys(pages)),
+        })
+    return hypotheses
+
+
 def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     """Classify the document type and record which pages the locator chose.
 
@@ -407,6 +578,17 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     from ...utils import parse_page_range
     from .frontmatter import rank_bibliographic_roles
 
+    modern = getattr(config, "modern_pdf_routing", False)
+    length_policy = getattr(config, "pdf_length_policy", "soft")
+    explicit_pages = bool(getattr(config, "pages", None))
+    hy = getattr(config, "evidence_window", None) == "hybrid"
+    scope_info = None
+    scoped = explicit_pages
+    if modern:
+        from .identifiers import detect_file_scope, ownership_label, reference_page, repository_banner
+
+        scope_info = detect_file_scope(blocks, total_pages, explicit_pages=explicit_pages)
+        scoped = bool(scope_info.get("length_prior_zero") or explicit_pages)
     window = set(parse_page_range(config.page_range, total_pages))
     window = {p for p in window if 1 <= p <= total_pages}
     # CJK colophons (奥付/刊記/牌記/판권) sit at the end. Let the locator see the
@@ -418,9 +600,11 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     # imprints outside the printed-folio window (pages 5-6) are searchable.
     _, scan_ranked = _deterministic_scan(blocks)
     window |= {p for p in scan_ranked if 1 <= p <= total_pages}
-    rankings = rank_bibliographic_roles(blocks, total_pages)
+    rankings = rank_bibliographic_roles(blocks, total_pages, modern=modern)
+    if modern:
+        rankings = _filter_modern_rankings(rankings, blocks, scope_info)
     excluded = set()
-    if getattr(config, "evidence_window", None) == "hybrid":
+    if hy:
         from .identifiers import analyze
 
         for role in ("imprint", "article_header"):
@@ -434,6 +618,14 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
         ("thesis_approval", 10), ("thesis_copyright", 10),
     ):
         window.update(row["page"] for row in rankings.get(role, [])[:3] if row["score"] >= threshold)
+    if modern:
+        for page in _pages_from_blocks(blocks):
+            text = page["text"]
+            if reference_page(text) or ownership_label(text):
+                excluded.add(page["page"])
+            elif repository_banner(text) and len(text.split()) <= 32:
+                excluded.add(page["page"])
+        window -= excluded
     candidates = [b for b in blocks if isinstance(b.get("physical_page_index"), int)
                   and b["physical_page_index"] + 1 in window]
     # Reserve space for every page so a verbose cover cannot crowd out the colophon.
@@ -450,34 +642,54 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
              "document_type": "unknown", "type_evidence": [],
              "status": "needs_review"}
     audit["excluded_reference_pages"] = sorted(excluded)
+    if modern and scope_info is not None:
+        audit["scope"] = scope_info
+        audit["scope_label"] = scope_info["scope"]
     audit["python_page_rankings"] = {role: ranked[:5] for role, ranked in rankings.items()}
     if not previews:
         audit.update(locator_route="no_evidence", locator_calls=0)
         return [], audit
-    if getattr(config, "evidence_window", None) == "hybrid":
+    judgement = None
+    if modern or hy:
         judgement = judge_document_type(candidates, page_count=total_pages,
-                                        override=config.doc_type_override)
+                                        override=config.doc_type_override, modern=modern,
+                                        scoped=scoped, scope_info=scope_info,
+                                        length_policy=length_policy)
+        if modern:
+            doc_type = judgement["type"] if judgement["confidence"] >= 0.9 else "unknown"
         audit["type_scores"] = judgement.get("type_scores", {})
+    if hy:
         available = {b["page"] for b in previews}
         ranked_in_window = {
             role: [item for item in items if item["page"] in available]
             for role, items in rankings.items()
         }
-        selected, reason = _python_locator_pages(ranked_in_window, judgement)
+        if modern and not scoped:
+            ranked_in_window["article_header"] = [
+                item for item in ranked_in_window.get("article_header", []) if item["page"] <= 12
+            ]
+        selected, reason = _python_locator_pages(ranked_in_window, judgement, modern=modern)
         if selected:
             pages = set(selected.values())
+            type_aliases = {"paper": "article-journal"} if not modern else {
+                "paper": "article-journal", "standard": "report", "issue": "document"}
             audit.update(
                 locator_route="python", locator_calls=0, status="selected",
-                document_type={"paper": "article-journal"}.get(judgement["type"], judgement["type"]),
+                document_type=type_aliases.get(judgement["type"], judgement["type"]),
                 type_evidence=judgement["evidence"],
                 selected_pages=[
                     {"page": page, "role": role}
                     for role, page in sorted(selected.items(), key=lambda item: item[1])
                 ],
             )
+            if modern:
+                audit["document_category"] = judgement["type"]
+                audit["decision_reason"] = "python_scores_and_pages_agree"
             return [b for b in candidates if b["physical_page_index"] + 1 in pages], audit
         audit["fallback_reason"] = reason
     audit.update(locator_route="llm", locator_calls=1)
+    if modern:
+        audit["reread"] = False
     by_id = {b["id"]: b for b in previews}
 
     def supported(span):
@@ -489,33 +701,118 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
                     and quote in block["text"])
 
     audit["locator_model"] = config.llm_model
-    try:
+    hypotheses = _modern_hypotheses(
+        judgement if judgement is not None else {"type": doc_type}, rankings
+    ) if modern else None
+    if modern:
+        audit["hypotheses"] = hypotheses
+    signature = LocateModernBibliographicPages if modern else LocateBibliographicPages
+
+    def call_locator(current_previews, reread=False):
+        kwargs = {
+            "page_blocks": current_previews,
+            "type_hint": doc_type,
+            "type_override": config.doc_type_override or "",
+        }
+        if modern:
+            kwargs.update(hypotheses=hypotheses or [], scope=scope_info or {}, reread=reread)
         with dspy.context(lm=lm):
-            result = dspy.Predict(LocateBibliographicPages)(
-                page_blocks=previews, type_hint=doc_type,
-                type_override=config.doc_type_override or "")
+            return dspy.Predict(signature)(**kwargs)
+
+    try:
+        result = call_locator(previews)
     except Exception:
-        if getattr(config, "evidence_window", None) != "hybrid":
+        if not hy:
             raise
         logger.warning("Bibliographic locator model failed", exc_info=True)
         audit["status"] = "failed"
         return [], audit
-    validated_selected = []
-    for item in result.selected_pages:
-        if supported(item) and item.get("page") == by_id[item["block_id"]]["page"]:
-            validated_selected.append(item)
-    selected_doc_type = {"report": "book", "manuscript": "book"}.get(
-        result.document_type, result.document_type)
+
+    def consume(res, current_previews):
+        current_by_id = {b["id"]: b for b in current_previews}
+
+        def supports(span):
+            if not isinstance(span, dict):
+                return False
+            block = current_by_id.get(span.get("block_id"))
+            quote = span.get("quote")
+            return bool(block and isinstance(quote, str) and quote.strip()
+                        and quote in block["text"])
+
+        valid = []
+        for item in getattr(res, "selected_pages", None) or []:
+            if supports(item) and item.get("page") == current_by_id[item["block_id"]]["page"]:
+                valid.append(item)
+        raw_type = getattr(res, "document_type", None)
+        aliases = {"manuscript": "book"} if modern else {"report": "book", "manuscript": "book"}
+        if modern:
+            aliases.update({"standard": "report", "issue": "document"})
+        selected_doc_type = aliases.get(raw_type, raw_type)
+        return valid, raw_type, selected_doc_type, current_by_id, supports
+
+    validated_selected, raw_type, selected_doc_type, by_id_result, supported_result = consume(result, previews)
+    if modern:
+        def unresolved(valid, res):
+            return bool(getattr(res, "uncertain", False)
+                        or getattr(res, "document_type", None) in (None, "", "unknown")
+                        or not valid)
+
+        if unresolved(validated_selected, result):
+            target_pages = {page for item in (hypotheses or []) for page in item.get("pages", [])}
+            if target_pages:
+                target_pages |= {page - 1 for page in target_pages} | {page + 1 for page in target_pages}
+                focused = [block for block in previews if block.get("page") in target_pages]
+            else:
+                focused = list(previews)
+            if not focused:
+                focused = list(previews)
+            try:
+                audit["locator_calls"] = 2
+                audit["reread"] = True
+                audit["reread_pages"] = sorted({block["page"] for block in focused})
+                second = call_locator(focused, reread=True)
+                v2, rt2, st2, by2, sp2 = consume(second, focused)
+                second_uncertain = bool(getattr(second, "uncertain", False))
+                second_evidence = getattr(second, "type_evidence", None) or []
+                if ((not second_uncertain) and rt2 not in (None, "", "unknown")
+                        and v2 and second_evidence) or (
+                        not validated_selected and v2 and second_evidence):
+                    validated_selected, raw_type, selected_doc_type = v2, rt2, st2
+                    by_id_result, supported_result, result = by2, sp2, second
+            except Exception:
+                logger.warning("Bibliographic locator targeted reread failed", exc_info=True)
+                audit["reread"] = False
     audit["selected_pages"] = _normalise_selected_pages(validated_selected, selected_doc_type)
     pages = {item["page"] for item in audit["selected_pages"]}
-    evidence = [span for span in result.type_evidence if supported(span)
-                and by_id[span["block_id"]]["page"] in pages][:8]
-    if result.document_type in {"book", "chapter", "article-journal", "thesis",
-                                "entry-encyclopedia", "report", "manuscript"} and evidence:
-        # Two-type model: standalone reports/manuscripts fold into book.
-        audit["document_type"] = {"report": "book", "manuscript": "book"}.get(
-            result.document_type, result.document_type)
+    type_evidence = getattr(result, "type_evidence", None) or []
+    evidence = [span for span in type_evidence if supported_result(span)
+                and by_id_result.get(span.get("block_id"), {}).get("page") in pages][:8]
+    allowed_types = {"book", "chapter", "article-journal", "entry-encyclopedia", "thesis",
+                     "report", "manuscript"}
+    if modern:
+        allowed_types |= {"standard", "issue", "document", "paper-conference"}
+    if raw_type in allowed_types and evidence:
+        audit["document_type"] = selected_doc_type
         audit["type_evidence"] = evidence
+    if modern:
+        decision_reason = str(getattr(result, "decision_reason", "") or "")
+        if decision_reason:
+            audit["decision_reason"] = decision_reason
+        if raw_type in {"standard", "issue"}:
+            audit["document_category"] = raw_type
+        if (bool(getattr(result, "uncertain", False)) or audit["document_type"] == "unknown"
+                or not pages or not evidence):
+            if bool(getattr(result, "uncertain", False)):
+                reason = "model_reported_uncertainty"
+            elif audit["document_type"] == "unknown":
+                reason = "unconfirmed_document_type"
+            elif not pages:
+                reason = "no_supported_pages"
+            else:
+                reason = "missing_type_evidence"
+            audit["uncertainty"] = reason
+            if not config.doc_type_override:
+                audit["document_type"] = "unknown"
     override = {"bookchapter": "chapter", "journal": "article-journal"}.get(
         config.doc_type_override, config.doc_type_override)
     if override and override != audit["document_type"]:
@@ -523,7 +820,6 @@ def locate_bibliographic_pages(blocks, total_pages, config, lm, doc_type):
     if pages and audit["document_type"] != "unknown":
         audit["status"] = "selected"
     return [b for b in candidates if b["physical_page_index"] + 1 in pages], audit
-
 
 class ExtractDocumentMetadata(dspy.Signature):
     """Extract ONLY the ingested source's own citation metadata, never its works cited.
@@ -608,11 +904,41 @@ class ExtractThesisMetadata(ExtractDocumentMetadata):
     """
 
 
+class ExtractReportMetadata(ExtractDocumentMetadata):
+    """Identify the issuing body, report title, number, version and publication date.
+    Distinguish the report title from a programme or series banner. Keep series
+    and geographical or topical part labels with their printed attribution.
+    For a standard, keep the standard number, issuing body, edition/version and
+    publication date separate from the title and any parent series. Cite exact
+    spans from the report's opening and colophon.
+    """
+
+
+class ExtractIssueMetadata(ExtractDocumentMetadata):
+    """Extract a whole issue or gazette masthead as the host work.
+    Identify the issue title or masthead, issuing or publishing body, volume,
+    issue or gazette number, publication date and any editor. Keep individual
+    contributions inside the issue separate from the host masthead; do not
+    mistake an article title for the whole issue. Cite exact spans from the
+    masthead, contents and colophon.
+    """
+
+
+class ExtractConferenceMetadata(ExtractDocumentMetadata):
+    """Read the contribution opening and byline. Use its title, authors and DOI.
+    Separate the proceedings title, conference name, publication date and
+    printed page range. A heading on a cited paper cannot identify the host.
+    """
+
+
 _PDF_EXTRACTION_SIGNATURES = {
+    "paper-conference": ExtractConferenceMetadata,
     "book": ExtractBookMetadata,
     "article-journal": ExtractJournalArticleMetadata,
     "chapter": ExtractChapterMetadata,
     "thesis": ExtractThesisMetadata,
+    "report": ExtractReportMetadata,
+    "document": ExtractIssueMetadata,
 }
 
 
@@ -2163,6 +2489,230 @@ def _duplicate_subtitle(record):
         title[-len(sub)-1] in " :：—–-" or re.fullmatch(r"[一-鿿]{4,}", sub) is not None))
 
 
+def _series_cover_title_candidate(title, original_evidence, blocks, selection):
+    """Find a distinct title leaf when the accepted title is a series cover."""
+    from ..citation_verification import validate_block_evidence
+
+    if not isinstance(title, str) or not re.search(r"\bseries$", title.strip(), re.I):
+        return None
+    rankings = selection.get("python_page_rankings", {})
+    covers = {row["page"] for row in rankings.get("cover", []) if row["score"] >= 12}
+    spans = original_evidence.get("spans", [original_evidence]) if original_evidence else []
+    cited = {span.get("block_id") for span in spans}
+    if not any(block["id"] in cited and isinstance(block.get("physical_page_index"), int)
+               and block["physical_page_index"] + 1 in covers
+               for block in blocks):
+        return None
+
+    title_pages = {row["page"] for row in rankings.get("title_page", [])
+                   if row["score"] >= 9} - covers
+    if len(title_pages) != 1:
+        return None
+    page = next(iter(title_pages))
+    page_blocks = [
+        block for block in blocks
+        if block.get("physical_page_index") == page - 1 and block["text"].strip()
+    ]
+    if len(page_blocks) < 2:
+        return None
+    first, *rest = page_blocks
+    title_text = first["text"].strip()
+    size = first.get("max_font_size") or 0
+    if (not 2 <= len(title_text.split()) <= 30 or "\n" in title_text
+            or re.search(r"\bseries$", title_text, re.I)
+            or size <= max(block.get("max_font_size") or 0 for block in rest)):
+        return None
+    support = validate_block_evidence(
+        "title", title_text, [{"block_id": first["id"], "quote": title_text}], blocks,
+    )
+    return (title_text, support) if support else None
+
+
+_TITLE_REJECT_RE = re.compile(
+    r"^\s*(?:by\b|edited by\b|editors?\b|translated by\b|sous la direction de\b|"
+    r"herausgegeben von\b|под редакцией\b|isbn\b|issn\b|doi\b|abstract\b|"
+    r"contents\b|table of contents\b|chapter\b|part\b|series\b|©|copyright\b|"
+    r"published\b|publisher\b|printed\b|vol(?:ume)?\.?\s*\d|no\.?\s*\d|"
+    r"to\s+[A-Z][^\n]{0,40}[—._]|主\s*[编編]\s*$)", re.I)
+_TITLE_CREDIT_RE = re.compile(r"(?:著|编|編|译|譯|主编|主編|校注|點校|校訂|编著|編著|等)\s*$")
+_TITLE_NOISE_RE = re.compile(
+    r"(?:图书在版编目|CIP数据核字|版权所有|侵权必究|版权信息|出版发行|责任编辑|"
+    r"开本|開本|印张|印張|字数|字數|定价|定價|版次|印次|版权所有|版權所有)|"
+    r"\b(?:archive\.org|scholarworks|digital commons|institutional repository|"
+    r"accepted manuscript|all rights reserved|dissertation|partial fulfillment|"
+    r"graduate school|submitted to|presented to|supervisor|committee|"
+    r"editors?|eds?\.?|https?://|www\.|about the book|about the author)\b|"
+    r"\bISBN(?:-1[03])?\b|\bISSN\b|\bDOI\b|@|"
+    r"^[A-ZÀ-ÖØ-Þ][\w'’.-]+,\s*[A-ZÀ-ÖØ-Þ]", re.I)
+
+
+def _rejected_title_block(block):
+    text = str(block.get("text") or "").strip()
+    if not text or len(text.split()) > 60 or len(text) > 400:
+        return True
+    from .identifiers import ownership_label, reference_page, repository_banner
+
+    if reference_page(text) or ownership_label(text) or repository_banner(text):
+        return True
+    if _TITLE_REJECT_RE.search(text) or _TITLE_CREDIT_RE.search(text):
+        return True
+    if _TITLE_NOISE_RE.search(text):
+        return True
+    if _FRONTMATTER_VOCAB_RE.search(text) or _SERIES_VOCAB_RE.search(text):
+        return True
+    if _IMPRINT_BLOCK_RE.match(text) or re.search(
+            r"(?:出版社|出版集团|书局|書局|印书馆|印書館)$", text.strip()):
+        return True
+    if re.search(r"\b(?:19|20)\d{2}\b", text) and len(text.split()) <= 8:
+        return True
+    return False
+
+
+def _title_continuation(block):
+    """A smaller adjacent title-page line that continues the title or subtitle."""
+    if _rejected_title_block(block):
+        return False
+    text = re.sub(r"\s+", " ", str(block.get("text") or "")).strip()
+    if not text:
+        return False
+    if re.search(r"[（(]\s*第\s*[0-9一二三四五六七八九十]+\s*[册冊版卷]", text):
+        return False
+    if re.search(r"第\s*[0-9一二三四五六七八九十]+\s*[卷册冊]|\b(?:volume|vol\.?|part|edition)\b|\d+卷", text, re.I):
+        return not re.search(r"[0-9０-９]", text) or bool(re.fullmatch(
+            r"第\s*[0-9一二三四五六七八九十]+\s*[卷册冊]", text))
+    words = text.split()
+    if len(words) >= 3 and any(word.casefold() in {
+            "a", "an", "the", "of", "for", "and", "in", "to", "on", "with"} for word in words):
+        return True
+    return (any("\u4e00" <= char <= "\u9fff" for char in text) and len(text) <= 60
+            and not re.search(r"[0-9０-９]", text) and "期" not in text)
+
+
+def _title_leaf_candidate(blocks, selection):
+    """Reconstruct a title leaf from the title page, joining adjacent lines.
+
+    Returns ``{"title", "subtitle", "full_title", "spans", "support",
+    "subtitle_support", "page", "score"}`` or ``None``. Every value is gated by
+    exact source spans; this never invents text.
+    """
+    from ..citation_verification import validate_block_evidence
+
+    if not selection:
+        return None
+    selected_pages = selection.get("selected_pages") or []
+    ranked_pages = []
+    for item in selected_pages:
+        if not isinstance(item, dict) or not isinstance(item.get("page"), int):
+            continue
+        role = str(item.get("role") or "").casefold()
+        if "title" in role or "masthead" in role:
+            ranked_pages.append((0, item["page"]))
+        elif "cover" in role:
+            ranked_pages.append((1, item["page"]))
+    if ranked_pages:
+        target_page = sorted(ranked_pages)[0][1]
+    else:
+        rankings = selection.get("python_page_rankings") or {}
+        for role, threshold in (("title_page", 9), ("cover", 12)):
+            rows = [row for row in rankings.get(role, []) if row.get("score", 0) >= threshold]
+            if rows:
+                target_page = max(rows, key=lambda row: row.get("score", 0)).get("page")
+                break
+        else:
+            return None
+    if not isinstance(target_page, int):
+        return None
+    page_blocks = [block for block in blocks
+                   if block.get("physical_page_index") == target_page - 1
+                   and isinstance(block.get("text"), str) and block["text"].strip()]
+    if not page_blocks:
+        return None
+    page_blocks.sort(key=lambda block: (block.get("bbox") or [0, 0])[1]
+                     if isinstance(block.get("bbox"), list) and len(block["bbox"]) >= 2 else 0)
+    acceptable = [block for block in page_blocks if not _rejected_title_block(block)]
+    if not acceptable:
+        return None
+    sizes = [float(block.get("max_font_size") or 0) for block in acceptable]
+    max_size = max(sizes) if sizes else 0.0
+    selected = []
+    if max_size > 0:
+        top_index = max(range(len(page_blocks)),
+                        key=lambda index: float(page_blocks[index].get("max_font_size") or 0)
+                        if not _rejected_title_block(page_blocks[index]) else -1)
+        threshold = max_size * 0.75
+        accepted_indices = [
+            index for index, block in enumerate(page_blocks)
+            if not _rejected_title_block(block)
+            and float(block.get("max_font_size") or 0) >= threshold
+        ]
+        if top_index in accepted_indices:
+            selected_indices = [top_index]
+            current = top_index
+            while current - 1 in accepted_indices and len(selected_indices) < 4:
+                current -= 1
+                selected_indices.append(current)
+            current = top_index
+            while current + 1 in accepted_indices and len(selected_indices) < 4:
+                current += 1
+                selected_indices.append(current)
+            selected = [page_blocks[index] for index in sorted(selected_indices)]
+        else:
+            selected = [page_blocks[top_index]]
+    else:
+        for block in page_blocks:
+            if _rejected_title_block(block):
+                if selected:
+                    break
+                continue
+            selected.append(block)
+            if len(selected) >= 3:
+                break
+    if not selected:
+        return None
+    # Include a smaller adjacent subtitle/volume line when it clearly continues
+    # the title (for example '第四卷' or 'questions & answers').
+    selected_indices = {page_blocks.index(block) for block in selected}
+    expanded = set(selected_indices)
+    for anchor in sorted(selected_indices):
+        for neighbour in (anchor - 1, anchor + 1):
+            if neighbour in expanded or not 0 <= neighbour < len(page_blocks):
+                continue
+            if len(expanded) >= len(selected_indices) + 2:
+                break
+            if _title_continuation(page_blocks[neighbour]):
+                expanded.add(neighbour)
+    selected = [page_blocks[index] for index in sorted(expanded)]
+    selected.sort(key=lambda block: page_blocks.index(block))
+
+    def clean(text):
+        return re.sub(r"\s+", " ", str(text).replace("\u00ad", "")).strip()
+
+    parts = [clean(block["text"]) for block in selected if clean(block["text"])]
+    if not parts:
+        return None
+    full_title = " ".join(parts)
+    title, subtitle = full_title, None
+    match = re.search(r"[:：]\s*", full_title)
+    if match and len(full_title[:match.start()].strip()) >= 2 and len(full_title[match.end():].strip()) >= 3:
+        title = full_title[:match.start()].strip()
+        subtitle = full_title[match.end():].strip()
+    spans = [{"block_id": block["id"], "quote": block["text"].strip()} for block in selected]
+    support = validate_block_evidence("title", title, spans, blocks)
+    if support is None and subtitle is not None:
+        support = validate_block_evidence("title", full_title, spans, blocks)
+        if support is not None:
+            title, subtitle = full_title, None
+    if support is None:
+        return None
+    subtitle_support = (validate_block_evidence("subtitle", subtitle, spans, blocks)
+                        if subtitle else None)
+    return {
+        "title": title, "subtitle": subtitle, "full_title": full_title,
+        "spans": spans, "support": support, "subtitle_support": subtitle_support,
+        "page": target_page, "score": max_size,
+    }
+
+
 def _run_dspy_extraction(
     source_text: str,
     doc_type: str,
@@ -2191,8 +2741,18 @@ def _run_dspy_extraction(
     # Stage 2 (advisory): a deterministic type verdict is recorded for audit
     # only. It must not change doc_type, prompts, deterministic seeds or the
     # locator's answer; a later stage wires it into policy.
+    modern_routing = getattr(cfg, "modern_pdf_routing", False)
+    scope_info = None
+    if modern_routing:
+        from .identifiers import detect_file_scope
+
+        scope_info = detect_file_scope(
+            blocks, total_pages, explicit_pages=bool(getattr(cfg, "pages", None)))
     doc_type_judgement = judge_document_type(
-        blocks, page_count=total_pages, override=cfg.doc_type_override)
+        blocks, page_count=total_pages, override=cfg.doc_type_override,
+        modern=modern_routing,
+        scoped=bool((scope_info and scope_info.get("length_prior_zero")) or getattr(cfg, "pages", None)),
+        scope_info=scope_info, length_policy=getattr(cfg, "pdf_length_policy", "soft"))
     selection = None
     located = False
     lm = None
@@ -2222,8 +2782,11 @@ def _run_dspy_extraction(
             return {"_bibliographic_selection": selection, "_citation_status": "incomplete",
                     "_doc_type_judgement": doc_type_judgement}
         if located and selection.get("document_type") != "unknown":
-            doc_type = {"chapter": "bookchapter", "article-journal": "journal"}.get(
+            doc_type = {"chapter": "bookchapter", "article-journal": "journal",
+                        "standard": "report", "issue": "document"}.get(
                 selection["document_type"], selection["document_type"])
+        elif getattr(cfg, "modern_pdf_routing", False) and not cfg.doc_type_override:
+            doc_type = "unknown"
         # An 'unknown' type means the page locator found the front matter but
         # could not confirm what the document is. Extraction still runs over
         # the window with the caller's doc_type and no forced type: discarding
@@ -2277,7 +2840,10 @@ def _run_dspy_extraction(
     for csl_field, cand in seeded:
         field_confidences[csl_field] = cand["_confidence"]
         confidence_reasons[csl_field] = cand["_confidence_reason"]
-    csl_type = doc_type_to_csl_type(doc_type)
+    if modern_routing and doc_type in {"report", "document", "paper-conference"}:
+        csl_type = doc_type
+    else:
+        csl_type = doc_type_to_csl_type(doc_type)
     hybrid = getattr(cfg, "evidence_window", None) == "hybrid"
     signature = ExtractDocumentMetadata
     if hybrid and (cfg.doc_type_override or (selection or {}).get("status") == "selected"):
@@ -2547,6 +3113,147 @@ def _run_dspy_extraction(
         accepted["_edition_conflict"] = conflict
         field_confidences["issued"] = 0.0
         confidence_reasons["issued"] = "catalogue_edition_conflict"
+    compare_titles = (getattr(cfg, "compare_pdf_titles", False) or modern_routing)
+    if compare_titles and selection is not None:
+        series = None
+        if csl_type == "book" and not accepted.get("subtitle"):
+            series = _series_cover_title_candidate(
+                accepted.get("title"), evidence.get("title"), pre_blocks, selection,
+            )
+        if series:
+            title, support = series
+            selection["title_comparison"] = {
+                "previous": {"value": accepted["title"], "evidence": evidence["title"]},
+                "selected": {"value": title, "evidence": support},
+                "chosen": "candidate",
+                "reason": "series_cover_vs_title_page",
+            }
+            accepted["title"], evidence["title"] = title, support
+            field_source["title"] = "title_page"
+            field_confidences["title"], confidence_reasons["title"] = confidence_for_evidence(
+                "title", support, pre_blocks, zone_by_id,
+            )
+        elif csl_type in {"book", "report", "document", "thesis", "article-journal"}:
+            candidate = _title_leaf_candidate(pre_blocks, selection)
+            accepted_title = accepted.get("title")
+            if candidate is not None:
+                def norm(value):
+                    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+                accepted_evidence = evidence.get("title")
+                accepted_pages = set()
+                if isinstance(accepted_evidence, dict):
+                    locator = accepted_evidence.get("locator") or {}
+                    if isinstance(locator.get("physical_page_index"), int):
+                        accepted_pages.add(locator["physical_page_index"] + 1)
+                    for span in accepted_evidence.get("spans") or []:
+                        if isinstance(span, dict) and isinstance(span.get("locator"), dict):
+                            index = span["locator"].get("physical_page_index")
+                            if isinstance(index, int):
+                                accepted_pages.add(index + 1)
+                rankings = selection.get("python_page_rankings") or {}
+                title_pages = {row["page"] for row in rankings.get("title_page", [])
+                               if row.get("score", 0) >= 9}
+                selected_title_pages = {
+                    item.get("page") for item in selection.get("selected_pages") or []
+                    if isinstance(item, dict) and "title" in str(item.get("role") or "").casefold()
+                }
+                candidate_page = candidate["page"]
+                author_names = []
+                for name in accepted.get("author") or []:
+                    if isinstance(name, dict):
+                        literal = name.get("literal") or " ".join(
+                            part for part in (name.get("given"), name.get("family")) if part)
+                    else:
+                        literal = str(name)
+                    if literal.strip():
+                        author_names.append(norm(literal))
+                author_candidate = bool(author_names) and all(
+                    name in norm(candidate["title"]) for name in author_names)
+                reason = None
+                chosen = None
+                if not accepted_title:
+                    reason = "missing_title_recovered"
+                    chosen = candidate
+                elif norm(accepted_title) == norm(candidate["title"]):
+                    if candidate.get("subtitle") and not accepted.get("subtitle") \
+                            and candidate.get("subtitle_support"):
+                        accepted["subtitle"] = candidate["subtitle"]
+                        evidence["subtitle"] = candidate["subtitle_support"]
+                        field_source["subtitle"] = "title_page"
+                        field_confidences["subtitle"], confidence_reasons["subtitle"] = (
+                            confidence_for_evidence("subtitle", candidate["subtitle_support"],
+                                                    pre_blocks, zone_by_id))
+                        selection["title_comparison"] = {
+                            "previous": {"value": accepted_title, "evidence": accepted_evidence},
+                            "selected": {"value": accepted["title"], "subtitle": candidate["subtitle"],
+                                         "evidence": candidate["support"]},
+                            "chosen": "candidate",
+                            "reason": "subtitle_reconstructed",
+                        }
+                elif (not author_candidate and candidate_page in title_pages
+                      and candidate_page in selected_title_pages
+                      and (not accepted_pages or not (accepted_pages & title_pages))):
+                    accepted_blocks = [b for b in pre_blocks
+                                       if isinstance(accepted_evidence, dict)
+                                       and b.get("id") == accepted_evidence.get("block_id")]
+                    accepted_text = " ".join(str(b.get("text") or "") for b in accepted_blocks)
+                    from .identifiers import ownership_label, reference_page, repository_banner
+                    wrong_role = bool(accepted_text) and (
+                        ownership_label(accepted_text) or bool(repository_banner(accepted_text))
+                        or reference_page(accepted_text))
+                    accepted_cover = any(
+                        row.get("page") in accepted_pages
+                        for row in rankings.get("cover", [])[:3] if row.get("score", 0) >= 10)
+                    if not accepted_title or wrong_role or accepted_cover:
+                        reason = "title_page_over_other_page"
+                        chosen = candidate
+                elif (not accepted.get("subtitle") and not author_candidate
+                      and accepted_title and candidate["page"] in selected_title_pages
+                      and norm(candidate["title"]).startswith(norm(accepted_title))
+                      and len(norm(candidate["title"])) > len(norm(accepted_title))
+                      and len(candidate["spans"]) >= 2
+                      and any(span.get("block_id") == (accepted_evidence or {}).get("block_id")
+                              for span in candidate["spans"] if isinstance(span, dict))):
+                    reason = "multiline_title_completion"
+                    chosen = candidate
+                if chosen and reason:
+                    title = chosen["title"]
+                    support = chosen["support"]
+                    previous = {"value": accepted_title, "evidence": accepted_evidence}
+                    selection["title_comparison"] = {
+                        "previous": previous,
+                        "selected": {"value": title, "evidence": support},
+                        "chosen": "candidate", "reason": reason,
+                        "candidate_page": chosen["page"],
+                    }
+                    accepted["title"], evidence["title"] = title, support
+                    field_source["title"] = "title_page"
+                    field_confidences["title"], confidence_reasons["title"] = confidence_for_evidence(
+                        "title", support, pre_blocks, zone_by_id,
+                    )
+                    if chosen.get("subtitle") and not accepted.get("subtitle") \
+                            and chosen.get("subtitle_support"):
+                        accepted["subtitle"] = chosen["subtitle"]
+                        evidence["subtitle"] = chosen["subtitle_support"]
+                        field_source["subtitle"] = "title_page"
+                        field_confidences["subtitle"], confidence_reasons["subtitle"] = (
+                            confidence_for_evidence("subtitle", chosen["subtitle_support"],
+                                                    pre_blocks, zone_by_id))
+                elif accepted_title and norm(accepted_title) != norm(candidate["title"]):
+                    selection["title_comparison"] = {
+                        "previous": {"value": accepted_title, "evidence": accepted_evidence},
+                        "selected": {"value": candidate["title"], "evidence": candidate["support"]},
+                        "chosen": "accepted",
+                        "reason": "kept_accepted_title",
+                        "candidate_page": candidate["page"],
+                    }
+        if (isinstance(accepted.get("title"), str)
+                and re.search(r"\bseries$", accepted["title"].strip(), re.I)
+                and (selection.get("title_comparison") or {}).get("chosen") != "candidate"):
+            # Keep the quoted value available to an explicitly invoked reviewer.
+            field_confidences["title"] = 0.0
+            confidence_reasons["title"] = "possible_series_title"
     if _duplicate_subtitle(accepted):
         for mapping in (accepted, evidence, field_source, field_confidences,
                         confidence_reasons, field_drops):

@@ -15,7 +15,7 @@
       "command": [
         "uvx",
         "--from",
-        "citeindex[mcp]==0.17.0",
+        "citeindex[mcp]==0.18.0",
         "citeindex-mcp",
         "--corpus-root",
         "./corpus"

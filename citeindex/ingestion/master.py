@@ -596,10 +596,23 @@ class CiteIndexIngestionOrchestrator:
             if not isinstance(locator, dict) or not isinstance(quote, str) or not quote.strip():
                 raise ValueError("repair requires a quote and exact locator")
             if locator.get("block_id"):
+                spans = proposal.get("spans")
+                if spans is not None:
+                    source_text = {b.get("id"): b.get("text") for b in blocks if isinstance(b, dict)}
+                    if (not isinstance(spans, list) or not 2 <= len(spans) <= 8
+                            or any(not isinstance(s, dict) or not isinstance(s.get("block_id"), str)
+                                   or not isinstance(s.get("quote"), str) or not s["quote"].strip()
+                                   or s["quote"] not in (source_text.get(s["block_id"]) or "")
+                                   for s in spans)):
+                        raise ValueError("repair spans require exact source quotations")
                 evidence = validate_block_evidence(
-                    field, evidence_value, {"block_id": locator["block_id"], "quote": quote}, blocks
+                    field, evidence_value,
+                    spans if spans is not None else {"block_id": locator["block_id"], "quote": quote},
+                    blocks,
                 )
-                supported = evidence is not None and evidence["locator"] == locator
+                supported = evidence is not None and evidence["locator"] == locator and (
+                    spans is None or evidence["quote"] == quote
+                )
             else:
                 # URL/document locators must resolve to actual text, never metadata or summaries.
                 supported = any(
@@ -636,6 +649,8 @@ class CiteIndexIngestionOrchestrator:
             repaired["_field_evidence"][field] = {"quote": quote, "locator": locator}
             if locator.get("block_id"):
                 repaired["_field_evidence"][field]["block_id"] = locator["block_id"]
+                if proposal.get("spans") is not None:
+                    repaired["_field_evidence"][field]["spans"] = evidence["spans"]
             # A source-supported repair is no longer a review-queue member; keep
             # the persisted review metadata consistent with the repaired value.
             if isinstance(repaired.get("_field_confidence"), dict):

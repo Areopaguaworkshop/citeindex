@@ -710,7 +710,7 @@ _THESIS_DEGREE_CONTEXT_RE = re.compile(
 )
 
 
-def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, list[dict]]:
+def rank_bibliographic_roles(blocks: list[dict], total_pages: int, *, modern: bool = False) -> dict[str, list[dict]]:
     """Rank available physical pages by role using heuristic scores and visible cues."""
     from statistics import median
     from unicodedata import normalize
@@ -846,6 +846,35 @@ def rank_bibliographic_roles(blocks: list[dict], total_pages: int) -> dict[str, 
                 "early_page": 4 if page <= 6 else 1 if page <= 12 else 0,
                 "copyright_symbol": 3 if re.search(r"©|copyright|版权所有|版權所有", value, re.I) else 0,
             }
+        if modern:
+            if (page <= 10 and re.search(
+                    r"^\s*(?:chapter|chapitre|kapitel|глава|caput)\s*$", value, re.I | re.M)):
+                extra_features["chapter_opening"] = {"heading": 8, "standalone_chapter": 4}
+                features["chapter_opening"] = extra_features["chapter_opening"]
+            title_scores = features.get("title_page") or {}
+            if title_scores:
+                max_size = max((float(b.get("max_font_size") or 0) for b in items), default=0.0)
+                if max_size and typical_size and max_size >= 1.7 * typical_size:
+                    title_scores["display_font"] = min(6, round((max_size / typical_size - 1) * 3))
+                if (len(items) <= 2 and len(value.strip()) <= 120
+                        and not cues["contents"] and not cues["imprint"]):
+                    title_scores["clean_display_page"] = 3
+                if len(items) == 1 and len(value.strip()) <= 100 and not cues["contents"]:
+                    title_scores["single_block_display"] = 6
+                sentence_marks = len(re.findall(r"[。！？!?](?:\s|$)|\.(?:\s+[A-Z])", value))
+                if len(value) > 320 or sentence_marks >= 3 or len(items) > 5:
+                    title_scores["prose_penalty"] = -6
+                letters = sum(char.isalpha() for char in value)
+                if len(value) > 40 and letters / len(value) < 0.45:
+                    title_scores["noise_penalty"] = -4
+            cover_scores = features.get("cover") or {}
+            if cover_scores:
+                if (len(items) > 4 or len(value) > 350
+                        or re.search(r"\b(?:illustrations|contents|table of contents|list of)\b",
+                                     value, re.I)):
+                    cover_scores["dense_penalty"] = -8
+                if len(items) > 3 and re.search(r"\b(?:map|illustration|figure)\b", value, re.I):
+                    cover_scores["illustration_penalty"] = -6
         features.update(extra_features)
         for role, scores in features.items():
             score = sum(scores.values())

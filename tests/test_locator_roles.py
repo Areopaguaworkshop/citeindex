@@ -141,3 +141,26 @@ def test_byline_recovery_accepts_cover_and_thesis_title_roles():
         recovered = dspy_extract._pdf_byline_evidence(
             names, spans, blocks, route, blocks)
         assert recovered and recovered["quote"] == "Ada Lee John Wu"
+
+
+def test_series_cover_yields_to_unique_title_leaf():
+    blocks = [
+        {"id": "p1_b1", "text": "FIELD ATLAS SERIES", "physical_page_index": 0, "max_font_size": 21},
+        {"id": "p2_b1", "text": "An Atlas of Imaginary Estuaries",
+         "physical_page_index": 1, "max_font_size": 21},
+        {"id": "p2_b2", "text": "A Survey of Tidal Forms", "physical_page_index": 1, "max_font_size": 13},
+    ]
+    rankings = {"python_page_rankings": _rankings(
+        cover=[{"page": 1, "score": 12}],
+        title_page=[{"page": 1, "score": 11}, {"page": 2, "score": 11}],
+    )}
+    value, support = dspy_extract._series_cover_title_candidate(
+        "FIELD ATLAS SERIES", {"block_id": "p1_b1"}, blocks, rankings,
+    )
+    assert value == "An Atlas of Imaginary Estuaries"
+    assert support["spans"][0]["block_id"] == "p2_b1"
+
+    blocks[2]["max_font_size"] = 21
+    assert dspy_extract._series_cover_title_candidate(
+        "FIELD ATLAS SERIES", {"block_id": "p1_b1"}, blocks, rankings,
+    ) is None

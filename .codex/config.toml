@@ -1,6 +1,6 @@
 [mcp_servers.citeindex]
 command = "uvx"
-args = ["--from", "citeindex[mcp]==0.17.0", "citeindex-mcp", "--corpus-root", "./corpus"]
+args = ["--from", "citeindex[mcp]==0.18.0", "citeindex-mcp", "--corpus-root", "./corpus"]
 
 [mcp_servers.shutong]
 command = "/home/ajiap/.local/share/mise/installs/node/latest/bin/shutong-mcp"
