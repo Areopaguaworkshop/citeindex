@@ -133,6 +133,9 @@ class IngestionConfig:
     review_threshold: float = 0.80
     evidence_window: str = "hybrid"
     zone_ranking: bool = True
+    compare_pdf_titles: bool = False
+    modern_pdf_routing: bool = False
+    pdf_length_policy: str = "soft"  # benchmark variants: soft, none, hard50
     # Default-on release is gated on the independent enrichment benchmark.
     online_enrich: bool = False
     online_enrich_providers: tuple[str, ...] = ("crossref", "openalex", "openlibrary", "datacite")
@@ -152,6 +155,8 @@ class IngestionConfig:
     wenbi_python: str | None = None  # optional isolated Wenbi environment interpreter
 
     def __post_init__(self) -> None:
+        if self.pdf_length_policy not in {"soft", "none", "hard50"}:
+            raise ValueError("pdf_length_policy must be soft, none, or hard50")
         if self.output_mode not in OUTPUT_MODES:
             raise ValueError(
                 f"output_mode must be one of {', '.join(OUTPUT_MODES)}; got {self.output_mode!r}"

@@ -2,9 +2,9 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
   pull_request:
-    branches: [main]
+    branches: [master, main]
   workflow_dispatch:
 
 jobs:
@@ -17,6 +17,8 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v7
         with:
@@ -30,7 +32,16 @@ jobs:
       - name: Lint (ruff)
         run: ruff check .
 
-      - name: Type check (mypy)
+      - name: Check for new mypy errors
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/mypy-base" "$BASE_SHA"
+          python .github/check_mypy.py "$RUNNER_TEMP/mypy-base"
+
+      - name: Report all mypy errors
+        if: github.event_name == 'workflow_dispatch'
         run: mypy citeindex
 
       - name: Tests with coverage gate

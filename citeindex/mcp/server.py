@@ -232,6 +232,7 @@ def ingest_source(
     media_asr_backend: Literal["whisperx", "wenbi"] = "whisperx",
     text_direction: Literal["horizontal", "auto", "vertical", "vertical-rl"] | None = None,
     repair_proposal: str | None = None, output_mode: OutputMode = "full",
+    modern_pdf_routing: bool = False,
 ) -> dict[str, Any]:
     """Queue a PDF, Office, DjVu, media file or public URL for ingestion.
 
@@ -248,7 +249,7 @@ def ingest_source(
     else:
         input_ref = str(resolve_input_file(input_ref))
     options = IngestionConfig(
-        verify_citations=verify, pages=pages, ocr_profile=ocr_profile,
+        verify_citations=verify, pages=pages, ocr_profile=ocr_profile, modern_pdf_routing=modern_pdf_routing,
         ocr_engine=ocr_engine, ocr_model=ocr_model,
         ocr_max_cloud_pages=ocr_max_cloud_pages, ocr_cache=ocr_cache,
         ocr_punctuate=ocr_punctuate,
