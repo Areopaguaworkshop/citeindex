@@ -136,6 +136,7 @@ def store_corpus_artifacts(corpus_root: str, folder_name: str, artifacts: dict[s
             "authority_links.json",
             "source_provenance.json",
             "locators.json",
+            "evidence-v1.json",
             "source.media",
         )
         for filename in optional_files:
@@ -164,6 +165,7 @@ def store_corpus_artifacts(corpus_root: str, folder_name: str, artifacts: dict[s
             "authority_links",
             "source_provenance",
             "locators",
+            "evidence-v1",
         ):
             if artifacts.get(key) is not None:
                 write_json(os.path.join(target_dir, key + ".json"), artifacts[key])

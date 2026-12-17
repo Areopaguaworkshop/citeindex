@@ -768,6 +768,7 @@ def run(
     extra: dict[str, Any] = {}
     from .dspy_extract import build_source_blocks
     extra["source_blocks"] = source_blocks
+    extra["source_page_count"] = num_pages
     if pageindex_tree_json is not None:
         from .dspy_extract import select_candidate_regions
         from .pageindex_tree import pageindex_to_citeindex_tree
