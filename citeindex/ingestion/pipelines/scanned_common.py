@@ -188,6 +188,9 @@ def build_scanned_pipeline_result(
     })
     for block in source_blocks:
         block.update(labels.get(block["physical_page_index"], {}))
+        pixels = content_list[block["reading_order"]].get("render_pixels")
+        if pixels:
+            block.update(render_pixels=pixels, page_size=pixels)
     pi_result = None
     if config.use_pageindex and not config.pages and normalized_markdown.strip():
         try:
@@ -249,6 +252,7 @@ def build_scanned_pipeline_result(
 
     extra: dict[str, Any] = {}
     extra["source_blocks"] = source_blocks
+    extra["source_page_count"] = num_pages
     # Layout cue capture (pages 1-6) needs the OCR geometry.  The key is
     # private so master.py can strip it before anything is persisted.
     extra["_layout_content_list"] = content_list

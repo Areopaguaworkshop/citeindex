@@ -440,6 +440,15 @@ class CiteIndexIngestionOrchestrator:
                 )
                 artifacts["locators"] = locators
             artifacts["source_provenance"] = source_provenance
+            identity = sub_result.extra.get("source_identity", {}).get("sha256")
+            if (cfg.output_mode == "full" and identity and temp_pdf is None
+                    and resource_type in {"digital_pdf", "scanned_pdf", "url_article"}):
+                from .evidence import build_evidence
+
+                artifacts["evidence-v1"] = build_evidence(
+                    identity, resource_type, page_scope, artifacts.get("quotation_locators") or [],
+                    sub_result.extra.get("source_blocks", []), sub_result.extra.get("source_page_count"),
+                )
             # Only the persistence of an artifact depends on the mode.
             artifacts = apply_output_mode(artifacts, cfg.output_mode)
 
