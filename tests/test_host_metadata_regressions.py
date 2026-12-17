@@ -246,3 +246,29 @@ def test_default_citation_window_is_front_matter_only():
     from citeindex.ingestion.models import IngestionConfig
 
     assert IngestionConfig().page_range == "1-6"
+
+
+def test_repair_keeps_both_exact_title_spans(tmp_path):
+    source = tmp_path / "source.pdf"
+    source.write_bytes(b"original")
+    blocks = dspy_extract.build_source_blocks([(1, ["Host title", "continued here"])])
+    spans = [{"block_id": block["id"], "quote": block["text"]} for block in blocks]
+    title = "Host title continued here"
+    evidence = validate_block_evidence("title", title, spans, blocks)
+    assert evidence is not None
+    result = PipelineResult(status="ok", source_id="s", resource_type="digital_pdf",
+                            csl_json={"title": "Host title"}, extra={"source_blocks": blocks})
+    orchestrator = CiteIndexIngestionOrchestrator(str(tmp_path / "corpus"))
+    proposal = {"source_sha256": hashlib.sha256(b"original").hexdigest(), "proposals": [{
+        "status": "proposed", "field": "title", "old_value": "Host title", "proposed_value": title,
+        "quote": evidence["quote"], "locator": evidence["locator"], "spans": spans,
+        "reason": "Consecutive lines on the title leaf"}]}
+    path = tmp_path / "repair.json"
+    path.write_text(json.dumps(proposal))
+    repaired = orchestrator._apply_repair_proposal(result.csl_json, str(path), str(source), result)
+    assert repaired["title"] == title
+    assert len(repaired["_field_evidence"]["title"]["spans"]) == 2
+    spans.reverse()
+    path.write_text(json.dumps(proposal))
+    with pytest.raises(ValueError):
+        orchestrator._apply_repair_proposal(result.csl_json, str(path), str(source), result)

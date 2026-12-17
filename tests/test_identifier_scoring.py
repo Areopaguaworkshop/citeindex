@@ -188,3 +188,49 @@ def test_front_identifier_sets_high_confidence_type():
     assert verdict["type"] == "book"
     assert verdict["confidence"] == 0.9
     assert verdict["type_scores"]["book"] == 45
+
+
+def test_modern_length_prior_is_bounded_and_ignores_explicit_scope():
+    from citeindex.ingestion.pipelines.identifiers import page_length_adjustments
+
+    assert page_length_adjustments(25)["book"] == -6
+    assert page_length_adjustments(100)["chapter"] == -6
+    assert page_length_adjustments(9_999)["book"] == 10
+    assert not any(page_length_adjustments(100, scoped=True).values())
+    assert judge_document_type([block(1, "Unlabelled text")], page_count=200, modern=True)["type"] == "unknown"
+
+
+def test_modern_long_chapter_retains_its_score():
+    blocks = [block(1, "Chapter 3\nDOI: 10.1234/example\nHow to cite\nISBN 978-953-307-503-7")]
+    old, *_ = weighted_type(blocks, 75)
+    modern, *_ = weighted_type(blocks, 75, modern=True)
+    assert old["chapter"] == 0
+    assert modern["chapter"] >= 40
+
+
+def test_modern_reference_continuation_page_does_not_vote_for_article():
+    refs = block(481, "\n".join(f"[{i}]Smith et al. (2020) Example" for i in range(10))
+                 + "\nJournal Vol. 8, No. 2\nDOI: 10.1234/example")
+    cover = block(1, "Example title\nISBN 978-953-307-503-7\nPublisher Example Press")
+    scores, winner, _, _, ignored = weighted_type([cover, refs], 500, modern=True)
+    assert refs["id"] in ignored
+    assert scores["paper"] == 0
+    assert winner == "book"
+
+
+def test_length_ablation_keeps_evidence_and_scope_fixed():
+    blocks = [block(1, "ISBN 978-953-307-503-7\nPublisher Example Press")]
+    scores = {
+        mode: weighted_type(blocks, 25, modern=True, length_policy=mode)[0]["book"]
+        for mode in ("none", "soft", "hard50")
+    }
+    assert scores["none"] > 40
+    assert scores["soft"] == scores["none"] - 6
+    assert scores["hard50"] == 0
+    assert weighted_type(blocks, 25, modern=True, scoped=True, length_policy="hard50")[0]["book"] == scores["none"]
+
+
+def test_hard_length_ablation_blocks_long_article_opening_label():
+    blocks = [block(1, "Original Article\nDOI: 10.1234/example\nAbstract")]
+    assert judge_document_type(blocks, page_count=75, modern=True, length_policy="none")["type"] == "paper"
+    assert judge_document_type(blocks, page_count=75, modern=True, length_policy="hard50")["type"] == "unknown"

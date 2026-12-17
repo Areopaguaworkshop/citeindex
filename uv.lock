@@ -778,7 +778,7 @@ web-browser = [
 
 [package.metadata]
 requires-dist = [
-    { name = "citeproc-py", specifier = ">=0.7.0" },
+    { name = "citeproc-py", specifier = "==0.9.0" },
     { name = "crawl4ai", marker = "extra == 'crawl'", specifier = ">=0.7.0" },
     { name = "dspy-ai", specifier = ">=2.6.27" },
     { name = "fasttext", marker = "extra == 'ocr-legacy'", specifier = ">=0.9.2" },

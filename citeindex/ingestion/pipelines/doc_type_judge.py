@@ -13,7 +13,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-DOCUMENT_TYPES: tuple[str, ...] = ("book", "paper", "thesis", "chapter", "paper-conference", "entry-encyclopedia", "report")
+DOCUMENT_TYPES: tuple[str, ...] = ("book", "paper", "thesis", "chapter", "paper-conference",
+                                   "entry-encyclopedia", "report", "standard", "issue")
 
 # Documented confidence ladder (see the stage plan).
 CONFIDENCE_OVERRIDE = 1.0
@@ -191,7 +192,7 @@ _OPENING_LABELS = {
 }
 
 
-def _opening_verdict(blocks: Any, page_count: int | None):
+def _opening_verdict(blocks: Any, page_count: int | None, *, modern=False):
     """Classify explicit labels using the page ranker to exclude contents."""
     if not isinstance(page_count, int) or page_count < 1:
         return None
@@ -200,7 +201,7 @@ def _opening_verdict(blocks: Any, page_count: int | None):
     located = [b for b in blocks or [] if isinstance(b, dict)
                and isinstance(b.get("physical_page_index"), int)
                and isinstance(b.get("text"), str)]
-    ranks = rank_bibliographic_roles(located, page_count)
+    ranks = rank_bibliographic_roles(located, page_count, modern=modern)
     contents = {row["page"] for row in ranks["contents"]}
     article_pages = {row["page"] for row in ranks["article_header"]}
     chapter_pages = {row["page"] for row in ranks["chapter_opening"]}
@@ -217,7 +218,7 @@ def _opening_verdict(blocks: Any, page_count: int | None):
             if kind == "chapter" and not quote.lower().startswith("cite this"):
                 # A chapter heading in a full book is evidence about its structure.
                 # Require an opening excerpt with an article-style identifier or abstract.
-                if page_count > 35 or page not in chapter_pages & article_pages:
+                if (not modern and page_count > 35) or page not in chapter_pages & article_pages:
                     continue
                 if any(row["page"] < page and row["score"] >= 6 for row in ranks["imprint"]):
                     continue
@@ -236,6 +237,10 @@ def judge_document_type(
     *,
     page_count: int | None = None,
     override: str | None = None,
+    modern: bool = False,
+    scoped: bool = False,
+    scope_info: dict[str, Any] | None = None,
+    length_policy: str = "soft",
 ) -> dict[str, Any]:
     """Judge the source type. The internal label paper denotes a journal article.
 
@@ -266,10 +271,19 @@ def judge_document_type(
             "evidence": [{"block_id": "", "quote": str(override).strip(), "signal": "override"}],
         }
 
+    details = scope_info
+    if modern and details is None:
+        from .identifiers import detect_file_scope
+
+        details = detect_file_scope(blocks or [], page_count)
+    if modern and details is not None:
+        scoped = scoped or bool(details.get("length_prior_zero"))
     if isinstance(page_count, int) and page_count > 0:
         from .identifiers import weighted_type
 
-        scores, winner, margin, proof, ignored = weighted_type(blocks or [], page_count)
+        scores, winner, margin, proof, ignored = weighted_type(
+            blocks or [], page_count, modern=modern, scoped=scoped, scope_info=details,
+            length_policy=length_policy)
         # Generic words such as "issue" and "degree of" in body prose
         # cannot establish the type. Strong late imprints are scored above.
         body = {b["id"] for b in blocks or [] if isinstance(b, dict) and b.get("id")
@@ -280,9 +294,27 @@ def judge_document_type(
     else:
         scores = {}
 
-    opening = _opening_verdict(blocks, page_count)
+    opening = _opening_verdict(blocks, page_count, modern=modern)
+    if opening and modern and length_policy == "hard50":
+        from .identifiers import hard_length_exclusions
+
+        if opening["type"] in hard_length_exclusions(page_count, scoped=scoped):
+            opening = None
     if opening:
-        return dict(opening, type_scores=scores)
+        if modern:
+            opener = opening["type"]
+            if scores and isinstance(page_count, int) and page_count > 0 \
+                    and scores.get(winner, 0) >= 40 and margin >= 15:
+                if winner == opener:
+                    return dict(opening, confidence=0.9, type_scores=scores,
+                                score_margin=margin, scope=details)
+                if winner in {"issue", "standard", "report"}:
+                    return {"type": winner, "confidence": 0.9, "evidence": proof,
+                            "type_scores": scores, "score_margin": margin, "scope": details}
+        result = dict(opening, type_scores=scores)
+        if modern:
+            result["scope"] = details
+        return result
 
     found = _collect_signals(items)
     thesis_evidence = found["thesis"]
@@ -292,11 +324,18 @@ def judge_document_type(
     # Priority: a thesis marker outranks both book and paper, then book
     # outranks paper. A book/paper contest is only a tie when both sides hold
     # signals, and it goes to book exactly then.
-    if thesis_evidence:
+    if thesis_evidence and not modern:
         return _verdict("thesis", thesis_evidence)
     if scores and scores[winner] >= 40 and proof:
-        return dict(type=winner, confidence=0.9 if margin >= 15 else 0.7,
-                    evidence=proof, type_scores=scores, score_margin=margin)
+        result = dict(type=winner, confidence=0.9 if margin >= 15 else 0.7,
+                      evidence=proof, type_scores=scores, score_margin=margin)
+        if modern:
+            result["scope"] = details
+        return result
+    if modern:
+        return {"type": "unknown", "confidence": 0.0, "evidence": [],
+                "type_scores": scores, "reason": "insufficient_host_evidence",
+                "scope": details}
     if book_evidence or paper_evidence:
         winner = (_resolve_book_paper_tie(book_evidence, paper_evidence)
                   if book_evidence and paper_evidence

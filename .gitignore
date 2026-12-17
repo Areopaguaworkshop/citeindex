@@ -70,3 +70,7 @@ docs/
 
 # Free ancient-CJK OCR benchmark workspace (vendored repos, venv, model outputs)
 benchmarks/ocr/free/
+
+# Local backups and generated review artifacts
+*.bak*
+citeindex-review.html
