@@ -121,12 +121,14 @@ def audit_blocks(record, char_budget=16000, max_blocks=90):
         text = str(block.get("text") or "")
         if not text.strip():
             continue
-        # Keep whole blocks where possible; truncate only very long body text.
-        piece = text if len(text) <= 2200 else text[:2200]
+        remaining = char_budget - used_chars
+        if remaining <= 0:
+            break
+        piece = text[:2200]
         if used_chars + len(piece) > char_budget:
             if block_id not in required_ids:
                 continue
-            piece = piece[:max(200, char_budget - used_chars)]
+            piece = piece[:remaining]
         selected.append({
             "id": block_id,
             "page": page,
@@ -168,7 +170,7 @@ author, editor, publisher, issued and ISBN. For a supported value return status
 Omit uncertain fields or mark them "needs-review". Do not propose null removals.
 
 Use CSL shapes: title/subtitle/publisher are strings; author is a CSL name list such
-as [{{"literal": "Jane Doe"}}] or [{{"family": "Jane", "given": "Doe"}}]; issued is
+as [{{"literal": "Jane Doe"}}] or [{{"family": "Doe", "given": "Jane"}}]; issued is
 {{"date-parts": [[YEAR]]}}; ISBN is a string. For CJK credits use printed role cues
 (著/編/輯/點校/校注/譯), strip dynasty qualifiers, prefer title page for names and
 copyright page for edition/printing/ISBN/place. Do not invent values. For each
@@ -345,6 +347,14 @@ def main():
         predictions = predictions[:args.limit]
     cache = ResponseCache(args.cache)
     lm = get_llm_model(args.llm, temperature=0.0)
+    fingerprints = {
+        row["id"]: hashlib.sha256(json.dumps(
+            [PROMPT, args.llm, row, manifest.get(row["id"])],
+            sort_keys=True, ensure_ascii=False,
+        ).encode()).hexdigest()
+        for row in predictions
+    }
+
     def audit_one(record):
         started = time.monotonic()
         record_id = record["id"]
@@ -440,7 +450,7 @@ def main():
         audit["seconds"] = time.monotonic() - started
         # attach proposal entries (without huge source blocks) for the global file
         out_prediction = {k: v for k, v in record.items() if k != "source_blocks"}
-        out_prediction.update(csl=csl, reverify_audit=audit)
+        out_prediction.update(csl=csl, reverify_audit=audit, audit_input_sha256=fingerprints[record["id"]])
         if audit["error"]:
             out_prediction["status"] = "review_incomplete"
         return out_prediction, audit
@@ -449,7 +459,9 @@ def main():
     completed = {}
     if args.out_predictions.exists():
         for row in read_jsonl(args.out_predictions):
-            if row.get("status") == "ok" and row.get("reverify_audit"):
+            if (row.get("status") == "ok" and row.get("reverify_audit")
+                    and row["id"] in fingerprints
+                    and row.get("audit_input_sha256") == fingerprints[row["id"]]):
                 completed[row["id"]] = row
     pending = [row for row in predictions if row["id"] not in completed]
     print(f"records={len(predictions)} pending={len(pending)} cache={len(cache.entries)}", flush=True)
@@ -471,7 +483,8 @@ def main():
 
     rows = read_jsonl(args.out_predictions)
     # Keep latest row per id.
-    latest = {row["id"]: row for row in rows}
+    latest = {row["id"]: row for row in rows if row["id"] in fingerprints
+              and row.get("audit_input_sha256") == fingerprints[row["id"]]}
     all_rows = list(latest.values())
     args.out_predictions.write_text(
         "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in all_rows),
